@@ -385,6 +385,7 @@ final class ConnStrStore: ObservableObject {
     @Published var params: [ParamItemDTO] = []
     @Published var outputResult: ConnStrResultDTO? = nil
     @Published var isEditedFromInput: Bool = false
+    @Published var externalEditRevision: Int = 0
 
     private var lastParsedRaw: String? = nil
 
@@ -424,15 +425,38 @@ final class ConnStrStore: ObservableObject {
         if !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyField {
             rebuildFromFields(nav: nav)
         }
+        externalEditRevision += 1
+    }
+
+    private static func adonetQuotedPassword(_ pw: String) -> String {
+        if pw.contains(";") || pw.contains("\"") || pw.contains("'") || pw.hasPrefix(" ") || pw.hasSuffix(" ") {
+            return "\"" + pw.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return pw
     }
 
     func updateMaskedInlineInput(_ edited: String, nav: NavStore) {
-        if edited.contains("__ODT_SEC_1__") && !password.isEmpty {
-            let restored = edited.replacingOccurrences(of: "__ODT_SEC_1__", with: password)
-            updateRawInput(restored, nav: nav)
-        } else {
-            updateRawInput(edited, nav: nav)
+        var restored = edited
+        if restored.contains("__ODT_SEC_1__") && !password.isEmpty {
+            let replacement: String
+            if result?.is_ado_net == true {
+                replacement = Self.adonetQuotedPassword(password)
+            } else {
+                replacement = result?.password_encoded ?? password
+            }
+            restored = restored.replacingOccurrences(of: "__ODT_SEC_1__", with: replacement)
         }
+        // Restore any masked sensitive query params (key=__ODT_SEC__) from stored param values
+        if restored.contains("__ODT_SEC__") {
+            for item in params where item.enabled && Self.isSensitiveParamKey(item.key) && !item.value.isEmpty {
+                let needle = "\(item.key)=__ODT_SEC__"
+                if let range = restored.range(of: needle, options: [.caseInsensitive]) {
+                    let encodedVal = item.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.value
+                    restored.replaceSubrange(range, with: "\(item.key)=\(encodedVal)")
+                }
+            }
+        }
+        updateRawInput(restored, nav: nav)
     }
 
     func loadPreset(_ dialect: DatabaseDialect, nav: NavStore) {
@@ -449,6 +473,7 @@ final class ConnStrStore: ObservableObject {
         nav.selectedTool = .connstr
         ensureValidOutputFormat(for: dialect)
         parseRaw(rawInput, nav: nav, clearUndo: false)
+        externalEditRevision += 1
     }
 
     private func ensureValidOutputFormat(for dialect: DatabaseDialect) {
@@ -512,6 +537,7 @@ final class ConnStrStore: ObservableObject {
             isEditedFromInput = false
             applyParsedResult(res, nav: nav)
             outputResult = res
+            externalEditRevision += 1
             nav.showToast("Fixed special characters & dialect rules")
         } catch {
             nav.showToast(error.localizedDescription)
@@ -524,12 +550,14 @@ final class ConnStrStore: ObservableObject {
         rawInput = prev
         lastParsedRaw = nil
         parseRaw(prev, nav: nav, clearUndo: false)
+        externalEditRevision += 1
         nav.showToast("Restored original string")
     }
 
     func resetFieldEdits(nav: NavStore) {
         lastParsedRaw = nil
         parseRaw(rawInput, nav: nav, clearUndo: false)
+        externalEditRevision += 1
         nav.showToast("Reverted edits to original input")
     }
 
@@ -539,6 +567,7 @@ final class ConnStrStore: ObservableObject {
         rawInput = uri
         lastParsedRaw = nil
         parseRaw(uri, nav: nav, clearUndo: false)
+        externalEditRevision += 1
         nav.showToast("Applied output to input")
     }
 
@@ -674,8 +703,11 @@ final class EnvEscaperStore: ObservableObject {
     }
 
     static func maskEnvLines(_ text: String) -> String {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         var openQuote: Character? = nil
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+        return normalized.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let s = String(line)
             if let q = openQuote {
                 // Continuation line of a multiline quoted secret
@@ -794,25 +826,46 @@ final class K8sStore: ObservableObject {
         }
     }
 
-    /// Section-aware YAML secret masker: masks ALL indented values (including multiline block scalars) under `data:` / `stringData:`.
+    /// Section-aware YAML secret masker: masks ALL indented values (including multiline block scalars & inline flow mappings) under `data:` / `stringData:`.
     static func maskSecretYaml(_ yaml: String) -> String {
-        let lines = yaml.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let normalized = yaml
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var inSecretSection = false
         var sectionIndent = 0
+        var keyIndent: Int? = nil
 
         return lines.map { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let indent = line.prefix(while: { $0 == " " || $0 == "\t" }).count
             let cleanHeader = trimmed.split(separator: "#", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? trimmed
+
             if cleanHeader == "data:" || cleanHeader == "stringData:" {
                 inSecretSection = true
                 sectionIndent = indent
+                keyIndent = nil
                 return line
+            }
+            if cleanHeader.hasPrefix("data:") || cleanHeader.hasPrefix("stringData:") {
+                let prefix = cleanHeader.hasPrefix("data:") ? "data:" : "stringData:"
+                let pad = String(repeating: " ", count: indent)
+                inSecretSection = false
+                keyIndent = nil
+                return "\(pad)\(prefix) { •••••••• }"
             }
             if inSecretSection && !trimmed.isEmpty && !trimmed.hasPrefix("#") && indent <= sectionIndent {
                 inSecretSection = false
+                keyIndent = nil
             }
             if inSecretSection && indent > sectionIndent && !trimmed.isEmpty && !trimmed.hasPrefix("#") {
+                if keyIndent == nil {
+                    keyIndent = indent
+                }
+                if let ki = keyIndent, indent > ki {
+                    let pad = String(repeating: " ", count: indent)
+                    return "\(pad)••••••••"
+                }
                 if let colon = line.firstIndex(of: ":") {
                     return "\(line[..<colon]): \"••••••••\""
                 }
@@ -884,4 +937,5 @@ final class AppContainer {
     let jwt = JwtStore()
     let k8s = K8sStore()
     let json = JsonDiffStore()
+    let updater = UpdaterStore()
 }

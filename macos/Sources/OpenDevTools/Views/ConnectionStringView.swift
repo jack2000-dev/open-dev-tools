@@ -39,12 +39,13 @@ struct ConnectionStringView: View {
 
     private var inputSection: some View {
         let trimmed = store.rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isEmpty = trimmed.isEmpty || !(store.result?.ok ?? false)
-        let diags = store.result?.diagnostics ?? []
+        let isEmpty = trimmed.isEmpty && !store.isEditedFromInput
+        let diagSource = store.isEditedFromInput ? activeOutputResult : store.result
+        let diags = diagSource?.diagnostics ?? []
         let hasError = diags.contains { $0.sev == "err" }
         let statusColor: Color = isEmpty ? .secondary : (diags.isEmpty ? .green : (hasError ? .red : .orange))
         let hasExpandedDetails = store.showDetails && !diags.isEmpty
-        let showModifiedControls = !trimmed.isEmpty && store.isEditedFromInput
+        let showModifiedControls = store.isEditedFromInput && !(activeOutputResult?.outputs.uri.isEmpty ?? true)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -68,12 +69,14 @@ struct ConnectionStringView: View {
                 Spacer()
 
                 if showModifiedControls {
-                    Button("Reset") {
-                        store.resetFieldEdits(nav: nav)
+                    if !trimmed.isEmpty {
+                        Button("Reset") {
+                            store.resetFieldEdits(nav: nav)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderless)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
 
                     Button("Apply to Input") {
                         store.applyOutputToInput(nav: nav)
@@ -97,11 +100,10 @@ struct ConnectionStringView: View {
                             ? (store.result?.outputs.redacted ?? "")
                             : nil,
                         isMaskEnabled: nav.maskSecrets,
+                        externalRevision: store.externalEditRevision,
                         language: .connstr(highlightBroken: true),
                         maskedLanguage: .connstr(highlightBroken: false),
-                        onMaskedEdit: { store.updateMaskedInlineInput($0, nav: nav) },
-                        showBorder: false,
-                        cornerRadius: 0
+                        onMaskedEdit: { store.updateMaskedInlineInput($0, nav: nav) }
                     )
                     .padding(.vertical, 2)
                     .padding(.leading, 2)
@@ -274,7 +276,6 @@ struct ConnectionStringView: View {
                                     store.hosts = [HostPortDTO(host: val, port: nav.selectedDialect.defaultPort)]
                                 } else {
                                     store.hosts[0].host = val
-                                    if store.hosts.count > 1 { store.hosts = [store.hosts[0]] }
                                 }
                                 store.rebuildFromFields(nav: nav)
                             }
@@ -304,7 +305,6 @@ struct ConnectionStringView: View {
                                         store.hosts = [HostPortDTO(host: "", port: val)]
                                     } else {
                                         store.hosts[0].port = val
-                                        if store.hosts.count > 1 { store.hosts = [store.hosts[0]] }
                                     }
                                     store.rebuildFromFields(nav: nav)
                                 }
@@ -380,7 +380,7 @@ struct ConnectionStringView: View {
                 formRow("Password") {
                     HStack(spacing: 4) {
                         let isMasked = nav.maskSecrets || store.passMaskedLocal
-                        let isAdoNet = activeOutputResult?.is_ado_net == true
+                        let isAdoNet = (store.scheme == "adonet") || (activeOutputResult?.is_ado_net == true)
                         let encodedPassword = activeOutputResult?.password_encoded ?? store.result?.password_encoded ?? ""
 
                         if isMasked {

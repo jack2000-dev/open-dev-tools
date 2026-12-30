@@ -288,6 +288,7 @@ struct OpenDevToolsApp: App {
             ContentView(
                 container: container,
                 nav: container.nav,
+                updater: container.updater,
                 appearanceRaw: $appearanceRaw
             )
             .frame(minWidth: 920, minHeight: 580)
@@ -314,6 +315,13 @@ struct OpenDevToolsApp: App {
         }
         .defaultSize(width: 1040, height: 660)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    container.nav.showQuickSwitcher = false
+                    container.nav.showNetworkPopover = false
+                    container.updater.openAndCheck()
+                }
+            }
             CommandGroup(after: .toolbar) {
                 Menu("Appearance") {
                     Picker("Appearance", selection: $appearanceRaw) {

@@ -158,12 +158,17 @@ priv fn redact_jwt_payload(payload_raw: str) -> str {
         redact_json_cursor(c, mut out)?
         true
     } catch { _ => false }
-    if !ok { return payload_raw.clone() }
-    let compact = try { out.to_str()? } catch { _ => payload_raw.clone() }
+    if !ok { return "\"<REDACTED — invalid JSON>\"" }
+    let compact = try { out.to_str()? } catch { _ => return "\"<REDACTED — invalid JSON>\"" }
     try { std.json.format_pretty(compact)? } catch { _ => compact }
 }
 
 priv fn is_json_object(s: str) -> bool {
+    let valid_json = try {
+        let _ = std.json.format_pretty(s)?
+        true
+    } catch { _ => false }
+    if !valid_json { return false }
     let bytes = std.bytes.of_str(s)
     let c = std.json.Cursor.new(bytes.view_of())
     let k: Option<std.json.Kind> = try { Option.Some(c.kind()?) } catch { _ => Option.None }

@@ -911,18 +911,38 @@ priv fn split_adonet_tokens(input: str) -> Vec<str> {
     let out = Vec.new<str>()
     let cur = std.bytes.Bytes.new()
     let quote_char: u8 = 0u8
+    let brace_depth: u64 = 0u64
     let after_eq = false
     let n = input.len()
     let i: u64 = 0u64
     while i < n {
         let b = input.byte(i)
-        if b == 61u8 && quote_char == 0u8 {
+        if b == 61u8 && quote_char == 0u8 && brace_depth == 0u64 {
             after_eq = true
             cur.push_byte(b)
             i = i + 1u64
             continue
         }
-        if b == 34u8 || b == 39u8 {
+        if b == 123u8 && quote_char == 0u8 && after_eq {
+            brace_depth = 1u64
+            after_eq = false
+            cur.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 125u8 && brace_depth > 0u64 {
+            if i + 1u64 < n && input.byte(i + 1u64) == 125u8 {
+                cur.push_byte(b)
+                cur.push_byte(b)
+                i = i + 2u64
+                continue
+            }
+            brace_depth = brace_depth - 1u64
+            cur.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if (b == 34u8 || b == 39u8) && brace_depth == 0u64 {
             if quote_char == b {
                 if i + 1u64 < n && input.byte(i + 1u64) == b {
                     cur.push_byte(b)
@@ -942,7 +962,7 @@ priv fn split_adonet_tokens(input: str) -> Vec<str> {
         if b != 32u8 && b != 9u8 {
             after_eq = false
         }
-        if b == 59u8 && quote_char == 0u8 {
+        if b == 59u8 && quote_char == 0u8 && brace_depth == 0u64 {
             let s = try { cur.to_str()? } catch { _ => "" }
             if !s.trim().is_empty() { out.push(move s) }
             cur.clear()
@@ -1152,15 +1172,30 @@ priv fn parse_prisma_sqlserver_uri(rest: str, move diagnostics: Vec<DiagnosticIt
             }
             .None => {}
         }
-        let colon_idx = host_part.len()
-        for j in 0u64..host_part.len() {
-            if host_part.byte(j) == 58u8 { colon_idx = j }
-        }
-        if colon_idx < host_part.len() {
-            host = slice_bytes_str(host_part, 0u64, colon_idx)
-            port = slice_bytes_str(host_part, colon_idx + 1u64, host_part.len())
+        if host_part.starts_with("[") {
+            let rb_opt: Option<u64> = try { Option.Some(host_part.find("]")?) } catch { _ => Option.None }
+            match rb_opt {
+                .Some(rb) => {
+                    if rb + 1u64 < host_part.len() && host_part.byte(rb + 1u64) == 58u8 {
+                        host = slice_bytes_str(host_part, 0u64, rb + 1u64)
+                        port = slice_bytes_str(host_part, rb + 2u64, host_part.len())
+                    } else {
+                        host = host_part
+                    }
+                }
+                .None => { host = host_part }
+            }
         } else {
-            host = host_part
+            let colon_idx = host_part.len()
+            for j in 0u64..host_part.len() {
+                if host_part.byte(j) == 58u8 { colon_idx = j }
+            }
+            if colon_idx < host_part.len() {
+                host = slice_bytes_str(host_part, 0u64, colon_idx)
+                port = slice_bytes_str(host_part, colon_idx + 1u64, host_part.len())
+            } else {
+                host = host_part
+            }
         }
     }
 
@@ -1242,13 +1277,42 @@ priv fn has_later_authority_after_q(rest: str, q_pos: u64) -> bool {
     false
 }
 
+priv fn is_strong_authority_host(h: str) -> bool {
+    if h.is_empty() { return false }
+    if h.contains(".") || h.contains(":") || h.starts_with("[") { return true }
+    ascii_lower(h) == "localhost"
+}
+
+priv fn has_strong_authority_and_slash(prefix: str) -> bool {
+    let i: u64 = 0u64
+    while i < prefix.len() {
+        if prefix.byte(i) == 64u8 {
+            let after = slice_bytes_str(prefix, i + 1u64, prefix.len())
+            let slash_opt: Option<u64> = try { Option.Some(after.find("/")?) } catch { _ => Option.None }
+            match slash_opt {
+                .Some(si) => {
+                    let host_part = slice_bytes_str(after, 0u64, si)
+                    if looks_like_host_segment(host_part) && is_strong_authority_host(host_part) {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
 priv fn find_authority_at(rest: str) -> Option<u64> {
-    // Find the real query string boundary '?' (ignoring '?' inside passwords that precede @host:port/db)
+    // Find the real query '?' or fragment '#' boundary (ignoring '?'/'#' inside passwords before @host:port/db)
     let limit = rest.len()
     let q_scan: u64 = 0u64
     while q_scan < rest.len() {
-        if rest.byte(q_scan) == 63u8 {
-            if !has_later_authority_after_q(rest, q_scan) {
+        let b = rest.byte(q_scan)
+        if b == 63u8 || b == 35u8 {
+            let before_q = slice_bytes_str(rest, 0u64, q_scan)
+            if has_strong_authority_and_slash(before_q) || !has_later_authority_after_q(rest, q_scan) {
                 limit = q_scan
                 break
             }
@@ -1257,13 +1321,17 @@ priv fn find_authority_at(rest: str) -> Option<u64> {
     }
 
     // Pass 1: Search backwards within rest[0..limit] for rightmost '@' whose right side is a clean host
+    // and which does not appear after an already-complete strong authority + '/' (e.g. /db@v2).
     let idx_rev = limit
     while idx_rev > 0u64 {
         let pos = idx_rev - 1u64
         if rest.byte(pos) == 64u8 {
-            let after = slice_bytes_str(rest, pos + 1u64, limit)
-            if looks_like_host_segment(after) {
-                return Option.Some(pos)
+            let before = slice_bytes_str(rest, 0u64, pos)
+            if !has_strong_authority_and_slash(before) {
+                let after = slice_bytes_str(rest, pos + 1u64, limit)
+                if looks_like_host_segment(after) {
+                    return Option.Some(pos)
+                }
             }
         }
         idx_rev = idx_rev - 1u64
@@ -1353,10 +1421,19 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
         }
     }
 
+    let low_trimmed = ascii_lower(trimmed)
+    let starts_adonet = (low_trimmed.starts_with("server=") || low_trimmed.starts_with("data source=") ||
+                         low_trimmed.starts_with("initial catalog=") || low_trimmed.starts_with("database=") ||
+                         low_trimmed.starts_with("user id=") || low_trimmed.starts_with("uid=") ||
+                         low_trimmed.starts_with("password=") || low_trimmed.starts_with("pwd=")) &&
+                        low_trimmed.contains(";")
+    if starts_adonet {
+        return parse_adonet(trimmed, move diagnostics)
+    }
+
     let scheme_sep: Option<u64> = try { Option.Some(trimmed.find("://")?) } catch { _ => Option.None }
     if scheme_sep.is_none() {
-        let low = ascii_lower(trimmed)
-        if low.contains("server=") || low.contains("data source=") {
+        if low_trimmed.contains("server=") || low_trimmed.contains("data source=") {
             return parse_adonet(trimmed, move diagnostics)
         }
     }
@@ -1690,6 +1767,9 @@ pub fn build_from_fields(
     database: str,
     params: Vec<ParamItem>,
 ) -> ConnStrResult {
-    let built = build_canonical(scheme, username, password, !password.is_empty(), hosts, database, params, false)
+    let built = build_canonical(scheme.clone(), username, password, !password.is_empty(), hosts, database, params, false)
+    if ascii_lower(scheme) == "adonet" {
+        return parse_adonet(built, Vec.new<DiagnosticItem>())
+    }
     parse_connstr(built)
 }

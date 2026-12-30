@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     let container: AppContainer
     @ObservedObject var nav: NavStore
+    @ObservedObject var updater: UpdaterStore
     @Binding var appearanceRaw: String
 
     private var appearance: AppAppearance {
@@ -14,10 +15,9 @@ struct ContentView: View {
             SmoothSplitView(
                 sidebarState: container.sidebar,
                 sidebarWidth: 204,
-                makeSidebar: { SidebarView(nav: container.nav, network: container.network) },
+                makeSidebar: { SidebarView(nav: container.nav, network: container.network, updater: container.updater) },
                 makeDetail: { DetailRootView(container: container, nav: container.nav) }
             )
-            .disabled(nav.showQuickSwitcher)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(nav.selectedTool.title)
             .toolbar {
@@ -126,6 +126,9 @@ struct ContentView: View {
                 .zIndex(11)
             }
         }
+        .sheet(isPresented: $updater.showSheet) {
+            UpdateSheetView(updater: updater)
+        }
     }
 }
 
@@ -136,6 +139,7 @@ private struct DetailRootView: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             activeToolView
+                .disabled(nav.showQuickSwitcher)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             ToastOverlay(
@@ -168,6 +172,7 @@ private struct DetailRootView: View {
 private struct SidebarView: View {
     @ObservedObject var nav: NavStore
     @ObservedObject var network: NetworkProofMonitor
+    @ObservedObject var updater: UpdaterStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -205,9 +210,13 @@ private struct SidebarView: View {
             .buttonStyle(.plain)
             .help("Live Darwin libproc socket check (PID \(network.pid)) — click for details")
             .popover(isPresented: $nav.showNetworkPopover, arrowEdge: .top) {
-                NetworkProofPopover(network: network)
+                NetworkProofPopover(network: network, onCheckUpdates: {
+                    nav.showNetworkPopover = false
+                    updater.openAndCheck()
+                })
             }
         }
+        .disabled(nav.showQuickSwitcher)
         .background(Color(nsColor: .underPageBackgroundColor))
     }
 
@@ -281,6 +290,7 @@ private struct SidebarView: View {
 
 private struct NetworkProofPopover: View {
     @ObservedObject var network: NetworkProofMonitor
+    let onCheckUpdates: () -> Void
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -317,10 +327,12 @@ private struct NetworkProofPopover: View {
 
             Divider()
 
-            HStack {
-                Text("Verified locally via Darwin kernel")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+            HStack(spacing: 8) {
+                Button("Check for Updates…") {
+                    onCheckUpdates()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2.weight(.medium))
                 Spacer()
                 Button("Re-check") {
                     network.refresh(forceTimestamp: true)
@@ -409,6 +421,14 @@ struct QuickSwitcherPanel: View {
             symbol: nav.maskSecrets ? "eye" : "eye.slash"
         ) {
             nav.maskSecrets.toggle()
+        })
+        list.append(CommandRow(
+            id: "app-check-updates",
+            group: "App",
+            title: "Check for Updates & Changelog…",
+            symbol: "arrow.down.circle"
+        ) {
+            container.updater.openAndCheck()
         })
         return list
     }

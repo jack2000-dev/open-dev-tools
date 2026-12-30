@@ -99,15 +99,61 @@ priv fn push_indent(mut out: std.bytes.Bytes, count: u64) {
     for _ in 0u64..count { out.push_byte(32u8) }
 }
 
+priv fn extract_kind_in_doc(lines: Vec<str>, header_idx: u64, block_indent: u64) -> str {
+    let doc_start: u64 = 0u64
+    let i = header_idx
+    while i > 0u64 {
+        let prev = lines[i - 1u64].clone()
+        let pt = strip_trailing_comment(prev.trim())
+        if pt == "---" { doc_start = i; break }
+        if block_indent > 0u64 {
+            let pi = leading_spaces(prev)
+            if pi < block_indent && pt.starts_with("- ") {
+                doc_start = i - 1u64
+                break
+            }
+        }
+        i = i - 1u64
+    }
+    let doc_end = lines.len()
+    let j = header_idx + 1u64
+    while j < lines.len() {
+        let nxt = lines[j].clone()
+        let nt = strip_trailing_comment(nxt.trim())
+        if nt == "---" { doc_end = j; break }
+        if block_indent > 0u64 {
+            let ni = leading_spaces(nxt)
+            if ni < block_indent && nt.starts_with("- ") {
+                doc_end = j
+                break
+            }
+        }
+        j = j + 1u64
+    }
+    let k = doc_start
+    while k < doc_end {
+        let ln = lines[k].clone()
+        let li = leading_spaces(ln)
+        let lt = strip_trailing_comment(ln.trim())
+        let check_line = lt.clone()
+        if check_line.starts_with("- ") && li < block_indent {
+            check_line = slice_bytes_str(check_line, 2u64, check_line.len()).trim()
+        }
+        if (li == block_indent || (block_indent > 0u64 && li < block_indent && lt.starts_with("- "))) && check_line.starts_with("kind:") {
+            let raw_k = slice_bytes_str(check_line, 5u64, check_line.len()).trim()
+            return yaml_unescape_scalar(raw_k)
+        }
+        k = k + 1u64
+    }
+    ""
+}
+
 pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
     let lines = yaml.lines()
     let out_lines = Vec.new<str>()
     let converted: u64 = 0u64
     let is_decode = mode != "encode"
 
-    // Track current YAML document `kind:` (reset on `---`).
-    // Empty `doc_kind` means user pasted a partial snippet (allow transform); non-Secret `kind:` (e.g. ConfigMap) is left untouched!
-    let doc_kind = ""
     let idx: u64 = 0u64
 
     while idx < lines.len() {
@@ -117,24 +163,15 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
         let indent = leading_spaces(line)
 
         if clean_trim == "---" {
-            doc_kind = ""
             out_lines.push(line)
             idx = idx + 1u64
             continue
         }
 
-        if indent == 0u64 && clean_trim.starts_with("kind:") {
-            doc_kind = slice_bytes_str(clean_trim, 5u64, clean_trim.len()).trim()
-            out_lines.push(line)
-            idx = idx + 1u64
-            continue
-        }
-
-        let allow_transform = doc_kind.is_empty() || ascii_lower(doc_kind) == "secret"
-        let is_target_header = allow_transform && (
-            (is_decode && clean_trim == "data:") ||
-            (!is_decode && clean_trim == "stringData:")
-        )
+        let is_target_candidate = (is_decode && clean_trim == "data:") || (!is_decode && clean_trim == "stringData:")
+        let resolved_kind = if is_target_candidate { extract_kind_in_doc(lines.clone(), idx, indent) } else { "" }
+        let allow_transform = resolved_kind.is_empty() || ascii_lower(resolved_kind) == "secret"
+        let is_target_header = is_target_candidate && allow_transform
 
         if is_target_header {
             let block_indent = indent
@@ -179,10 +216,26 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
                             }
 
                             if !is_decode {
+                                // Trim trailing blank separator lines unless chomping indicator is '+'
+                                let effective_len = body_lines.len()
+                                if !header_clean.contains("+") {
+                                    while effective_len > 0u64 && body_lines[effective_len - 1u64].trim().is_empty() {
+                                        effective_len = effective_len - 1u64
+                                    }
+                                }
+                                let is_folded = header_clean.starts_with(">")
                                 // Encode multiline stringData block scalar into base64
                                 let buf = std.bytes.Bytes.new()
-                                for bi_idx in 0u64..body_lines.len() {
-                                    if bi_idx > 0u64 { buf.push_byte(10u8) }
+                                for bi_idx in 0u64..effective_len {
+                                    if bi_idx > 0u64 {
+                                        let prev_empty = body_lines[bi_idx - 1u64].trim().is_empty()
+                                        let cur_empty = body_lines[bi_idx].trim().is_empty()
+                                        if is_folded && !prev_empty && !cur_empty {
+                                            buf.push_byte(32u8)
+                                        } else {
+                                            buf.push_byte(10u8)
+                                        }
+                                    }
                                     let b_line = body_lines[bi_idx].clone()
                                     if min_body_indent < 999999u64 && b_line.len() >= min_body_indent {
                                         buf.push_str(slice_bytes_str(b_line, min_body_indent, b_line.len()))
@@ -202,6 +255,12 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
                                 let new_line = try { lb.to_str()? } catch { _ => sl }
                                 converted_lines.push(new_line)
                                 section_converted = section_converted + 1u64
+                                // Preserve any trailing blank lines that separated this block from the next key
+                                let trail = effective_len
+                                while trail < body_lines.len() {
+                                    converted_lines.push(body_lines[trail].clone())
+                                    trail = trail + 1u64
+                                }
                             } else {
                                 // Decode mode: keep block scalar untouched without corrupting body lines
                                 unconverted_lines.push(sl)

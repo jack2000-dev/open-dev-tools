@@ -32,36 +32,32 @@ if [[ -z "${INPUT//[[:space:]]/}" ]]; then
   exit 1
 fi
 
-RESP="$(printf '%s' "$INPUT" | "$ODT" connstr fix || true)"
-
-python3 - "$RESP" "$DRY_CLIPBOARD" <<'PY'
-import json
-import subprocess
-import sys
-
-raw, dry = sys.argv[1], sys.argv[2] == "1"
+printf '%s' "$INPUT" | ("$ODT" connstr fix || true) | python3 -c '
+import json, subprocess, sys
+dry = sys.argv[1] == "1"
+raw = sys.stdin.read()
 try:
     data = json.loads(raw)
 except Exception:
     print("Could not parse connection string")
     sys.exit(1)
-
 if not data.get("ok"):
     print(data.get("error") or "Invalid connection string")
     sys.exit(1)
-
+diags = data.get("diagnostics") or []
+errors = [d for d in diags if d.get("sev") == "err"]
+if errors:
+    print(errors[0].get("msg") or "Invalid connection string")
+    sys.exit(1)
 uri = data.get("outputs", {}).get("uri", "")
 if not uri:
     print("No fixed URI produced")
     sys.exit(1)
-
 if not dry:
     subprocess.run(["pbcopy"], input=uri, text=True, check=True)
-
 dialect = data.get("dialect") or data.get("scheme") or "database"
-remaining = len(data.get("diagnostics") or [])
-if remaining == 0:
+if len(diags) == 0:
     print(f"Fixed {dialect} URI — copied to clipboard")
 else:
-    print(f"Fixed {dialect} URI ({remaining} warning(s) remain) — copied")
-PY
+    print(f"Fixed {dialect} URI ({len(diags)} warning(s) remain) — copied")
+' "$DRY_CLIPBOARD"

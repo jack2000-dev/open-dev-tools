@@ -37,34 +37,25 @@ if [[ -z "${INPUT//[[:space:]]/}" ]]; then
   exit 1
 fi
 
-RESP="$(printf '%s' "$INPUT" | "$ODT" k8s "$MODE" || true)"
-
-python3 - "$RESP" "$MODE" "$DRY_CLIPBOARD" <<'PY'
-import json
-import subprocess
-import sys
-
-raw, mode, dry = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+printf '%s' "$INPUT" | ("$ODT" k8s "$MODE" || true) | python3 -c '
+import json, subprocess, sys
+mode, dry = sys.argv[1], sys.argv[2] == "1"
+raw = sys.stdin.read()
 try:
     data = json.loads(raw)
 except Exception:
     print("Failed to process Kubernetes Secret YAML")
     sys.exit(1)
-
 if not data.get("ok"):
     print(data.get("error") or "Invalid Kubernetes Secret YAML")
     sys.exit(1)
-
 converted = data.get("converted", 0)
 output = data.get("output", "")
-
 if converted == 0:
     print(f"No K8s Secret keys to {mode}")
     sys.exit(0)
-
 if not dry:
     subprocess.run(["pbcopy"], input=output, text=True, check=True)
-
 verb = "Decoded" if mode == "decode" else "Encoded"
 print(f"{verb} {converted} K8s Secret key(s) — copied to clipboard")
-PY
+' "$MODE" "$DRY_CLIPBOARD"

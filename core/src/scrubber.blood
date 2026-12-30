@@ -75,18 +75,117 @@ priv fn is_secret_key_name(key_lower: str) -> bool {
     if key_lower.is_empty() { return false }
     key_lower == "password" || key_lower.ends_with("_password") || key_lower.ends_with("-password") ||
     key_lower == "passwd" || key_lower.ends_with("_passwd") ||
+    key_lower == "pwd" || key_lower.ends_with("_pwd") ||
+    key_lower == "passphrase" || key_lower.ends_with("_passphrase") ||
     key_lower == "secret" || key_lower.ends_with("_secret") || key_lower.ends_with("-secret") ||
-    key_lower == "api_key" || key_lower.ends_with("_api_key") ||
+    key_lower == "api_key" || key_lower.ends_with("_api_key") || key_lower.ends_with("-api-key") ||
     key_lower == "apikey" || key_lower.ends_with("_apikey") ||
     key_lower == "access_token" || key_lower.ends_with("_access_token") ||
-    key_lower == "auth_token" || key_lower.ends_with("_auth_token") ||
+    key_lower == "auth_token" || key_lower.ends_with("_auth_token") || key_lower.ends_with("-auth-token") ||
     key_lower == "refresh_token" || key_lower.ends_with("_refresh_token") ||
     key_lower == "private_key" || key_lower.ends_with("_private_key") ||
     key_lower == "secret_access_key" || key_lower.ends_with("_secret_access_key") ||
     key_lower == "client_secret" || key_lower.ends_with("_client_secret") ||
     key_lower == "webhook_secret" || key_lower.ends_with("_webhook_secret") ||
     key_lower == "token" || key_lower.ends_with("_token") || key_lower.ends_with("-token") ||
-    key_lower == "x-api-key" || key_lower == "x-auth-token"
+    key_lower == "authorization" || key_lower == "cookie" || key_lower == "set-cookie" ||
+    key_lower == "x-api-key" || key_lower == "x-auth-token" || key_lower == "api-key" || key_lower == "auth-token"
+}
+
+priv fn is_placeholder_tag(s: str) -> bool {
+    if s.len() < 3u64 { return false }
+    if s.byte(0u64) != 60u8 || s.byte(s.len() - 1u64) != 62u8 { return false }
+    for idx in 1u64..(s.len() - 1u64) {
+        let b = s.byte(idx)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn scrub_looks_like_host(s: str) -> bool {
+    if s.is_empty() { return false }
+    let end = s.len()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { end = i; break }
+        if b == 32u8 || b == 9u8 || b == 64u8 { return false }
+    }
+    if end == 0u64 { return false }
+    for i in 0u64..end {
+        let b = s.byte(i)
+        let ok = is_alnum(b) || b == 46u8 || b == 45u8 || b == 58u8 || b == 44u8 || b == 91u8 || b == 93u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn scrub_find_uri_at(rest: str) -> Option<u64> {
+    // Find rightmost '@' whose right side is a valid host[:port] segment,
+    // without mistaking path-only '@scope' (when '/' appears before any ':') for userinfo.
+    let limit = rest.len()
+    let i: u64 = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 63u8 || b == 35u8 {
+            // Only treat '?' or '#' as query/fragment boundary if no later '@host' exists
+            let has_later_at = false
+            let k = i + 1u64
+            while k < rest.len() {
+                if rest.byte(k) == 64u8 {
+                    let after_k = slice_bytes_str(rest, k + 1u64, rest.len())
+                    if scrub_looks_like_host(after_k) {
+                        has_later_at = true
+                        break
+                    }
+                }
+                k = k + 1u64
+            }
+            if !has_later_at {
+                limit = i
+                break
+            }
+        }
+        i = i + 1u64
+    }
+    let idx = limit
+    while idx > 0u64 {
+        let pos = idx - 1u64
+        if rest.byte(pos) == 64u8 {
+            let before = slice_bytes_str(rest, 0u64, pos)
+            let first_slash: Option<u64> = try { Option.Some(before.find("/")?) } catch { _ => Option.None }
+            let first_colon: Option<u64> = try { Option.Some(before.find(":")?) } catch { _ => Option.None }
+            let path_before_colon = match (first_slash, first_colon) {
+                (.Some(si), .Some(ci)) => {
+                    if si < ci {
+                        true
+                    } else {
+                        // Also reject host:port/path/@... (e.g. registry.npmjs.org:443/@scope or localhost:3000/users/a@b.com)
+                        let host_cand = slice_bytes_str(before, 0u64, ci)
+                        let port_cand = slice_bytes_str(before, ci + 1u64, si)
+                        let port_is_digits = !port_cand.is_empty() && port_cand.len() <= 5u64
+                        if port_is_digits {
+                            for pi in 0u64..port_cand.len() {
+                                if !is_digit(port_cand.byte(pi)) { port_is_digits = false; break }
+                            }
+                        }
+                        let host_looks_real = host_cand.contains(".") || ascii_lower(host_cand) == "localhost"
+                        port_is_digits && host_looks_real
+                    }
+                }
+                (.Some(_), .None) => true,
+                _ => false,
+            }
+            if !path_before_colon {
+                let after = slice_bytes_str(rest, pos + 1u64, limit)
+                if scrub_looks_like_host(after) {
+                    return Option.Some(pos)
+                }
+            }
+        }
+        idx = idx - 1u64
+    }
+    Option.None
 }
 
 priv fn has_any_digit(s: str) -> bool {
@@ -133,31 +232,40 @@ pub fn scrub_text(raw: str) -> ScrubResult {
     let i: u64 = 0u64
 
     while i < n {
-        // 0. PEM Private Key block (multiline)
+        // 0. PEM Private Key block (multiline & single-line JSON-escaped \n)
         if starts_at(raw, i, "-----BEGIN ") {
-            let hdr_end = i + 11u64
-            while hdr_end < n && raw.byte(hdr_end) != 10u8 && hdr_end < i + 80u64 {
-                hdr_end = hdr_end + 1u64
-            }
-            let hdr = slice_bytes_str(raw, i, hdr_end)
-            if hdr.contains("PRIVATE KEY-----") {
-                let tail = slice_bytes_str(raw, hdr_end, n)
-                let end_marker: Option<u64> = try { Option.Some(tail.find("PRIVATE KEY-----")?) } catch { _ => Option.None }
-                match end_marker {
-                    .Some(rel_end) => {
-                        let block_end = hdr_end + rel_end + 16u64
+            let hdr_limit = if i + 80u64 < n { i + 80u64 } else { n }
+            let hdr_slice = slice_bytes_str(raw, i, hdr_limit)
+            let pk_opt: Option<u64> = try { Option.Some(hdr_slice.find("PRIVATE KEY-----")?) } catch { _ => Option.None }
+            match pk_opt {
+                .Some(pk_rel) => {
+                    let hdr_end = i + pk_rel + 16u64
+                    let tail = slice_bytes_str(raw, hdr_end, n)
+                    let end_marker: Option<u64> = try { Option.Some(tail.find("PRIVATE KEY-----")?) } catch { _ => Option.None }
+                    let block_end: u64 = match end_marker {
+                        .Some(rel_end) => hdr_end + rel_end + 16u64,
+                        .None => {
+                            // Truncated PEM: redact until closing quote or end of input
+                            let te = hdr_end
+                            while te < n && raw.byte(te) != 34u8 && raw.byte(te) != 39u8 {
+                                te = te + 1u64
+                            }
+                            te
+                        }
+                    }
+                    if block_end > hdr_end {
                         let pem_val = slice_bytes_str(raw, i, block_end)
                         let tok = next_token(mut seen, mut counts, mut findings, "PRIVATE_KEY", "pem-private-key", pem_val)
                         out.push_str(tok)
                         i = block_end
                         continue
                     }
-                    .None => {}
                 }
+                .None => {}
             }
         }
 
-        // 1. URI password (stops at '/', '?', '#', whitespace, quotes so paths with @ never corrupt!)
+        // 1. URI password (scans full URI token and finds real authority '@' so passwords with #, /, ? are fully scrubbed!)
         let matched_uri = false
         let uri_schemes = [
             "postgres://", "postgresql://", "mysql://", "mariadb://",
@@ -168,31 +276,39 @@ pub fn scrub_text(raw: str) -> ScrubResult {
             for sc in uri_schemes {
                 if starts_at_ci(raw, i, sc) {
                     let auth_start = i + sc.len()
-                    let seg_end = auth_start
-                    while seg_end < n {
-                        let b = raw.byte(seg_end)
-                        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 34u8 || b == 39u8 || b == 47u8 || b == 63u8 || b == 35u8 { break }
-                        seg_end = seg_end + 1u64
-                    }
-                    let colon_pos: Option<u64> = Option.None
-                    let at_pos: Option<u64> = Option.None
-                    for j in auth_start..seg_end {
-                        let b = raw.byte(j)
-                        if b == 58u8 && colon_pos.is_none() { colon_pos = Option.Some(j) }
-                        if b == 64u8 { at_pos = Option.Some(j) }
-                    }
-                    match (colon_pos, at_pos) {
-                        (.Some(cp), .Some(ap)) if cp + 1u64 < ap => {
-                            let pw = slice_bytes_str(raw, cp + 1u64, ap)
-                            let tok = next_token(mut seen, mut counts, mut findings, "DB_PASS", "uri-password", pw)
-                            out.push_str(slice_bytes_str(raw, i, cp + 1u64))
-                            out.push_str(tok)
-                            out.push_byte(64u8)
-                            i = ap + 1u64
-                            matched_uri = true
+                    let uri_end = auth_start
+                    while uri_end < n {
+                        let b = raw.byte(uri_end)
+                        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 ||
+                           b == 34u8 || b == 39u8 || b == 41u8 || b == 62u8 || b == 93u8 || b == 44u8 || b == 59u8 {
                             break
                         }
-                        _ => {}
+                        uri_end = uri_end + 1u64
+                    }
+                    let rest_uri = slice_bytes_str(raw, auth_start, uri_end)
+                    let at_rel = scrub_find_uri_at(rest_uri)
+                    match at_rel {
+                        .Some(rel_at) => {
+                            let ap = auth_start + rel_at
+                            let colon_pos: Option<u64> = Option.None
+                            for j in auth_start..ap {
+                                if raw.byte(j) == 58u8 { colon_pos = Option.Some(j); break }
+                            }
+                            match colon_pos {
+                                .Some(cp) if cp + 1u64 < ap => {
+                                    let pw = slice_bytes_str(raw, cp + 1u64, ap)
+                                    let tok = next_token(mut seen, mut counts, mut findings, "DB_PASS", "uri-password", pw)
+                                    out.push_str(slice_bytes_str(raw, i, cp + 1u64))
+                                    out.push_str(tok)
+                                    out.push_byte(64u8)
+                                    i = ap + 1u64
+                                    matched_uri = true
+                                    break
+                                }
+                                _ => {}
+                            }
+                        }
+                        .None => {}
                     }
                 }
             }
@@ -255,7 +371,7 @@ pub fn scrub_text(raw: str) -> ScrubResult {
                             }
                             if v_end > v_start + 5u64 && v_end < n && raw.byte(v_end) == 34u8 {
                                 let cand = slice_bytes_str(raw, v_start, v_end)
-                                if !cand.starts_with("<") {
+                                if !is_placeholder_tag(cand) {
                                     let tok = next_token(mut seen, mut counts, mut findings, "SECRET", "json-secret-field", cand)
                                     out.push_str(slice_bytes_str(raw, i, v_start))
                                     out.push_str(tok)
@@ -270,18 +386,17 @@ pub fn scrub_text(raw: str) -> ScrubResult {
             }
         }
 
-        // 4. Prefixed env/header KEY=value or X-API-Key: value (supports quoted & unquoted values!)
+        // 4. Prefixed env/header KEY=value, KEY = value, or X-API-Key: value (supports escaped quotes!)
         if is_word_boundary_left(raw, i) && is_alnum(raw.byte(i)) {
             let k_end = i
             while k_end < n && is_ident_char(raw.byte(k_end)) { k_end = k_end + 1u64 }
-            if k_end > i && k_end < n && (raw.byte(k_end) == 61u8 || raw.byte(k_end) == 58u8) {
-                let sep = raw.byte(k_end)
+            let sep_pos = k_end
+            while sep_pos < n && (raw.byte(sep_pos) == 32u8 || raw.byte(sep_pos) == 9u8) { sep_pos = sep_pos + 1u64 }
+            if k_end > i && sep_pos < n && (raw.byte(sep_pos) == 61u8 || raw.byte(sep_pos) == 58u8) {
                 let k_low = ascii_lower(slice_bytes_str(raw, i, k_end))
                 if is_secret_key_name(k_low) {
-                    let p = k_end + 1u64
-                    if sep == 58u8 {
-                        while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
-                    }
+                    let p = sep_pos + 1u64
+                    while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
                     let quote_b: u8 = 0u8
                     if p < n && (raw.byte(p) == 34u8 || raw.byte(p) == 39u8) {
                         quote_b = raw.byte(p)
@@ -292,6 +407,10 @@ pub fn scrub_text(raw: str) -> ScrubResult {
                     while val_end < n {
                         let b = raw.byte(val_end)
                         if quote_b != 0u8 {
+                            if b == 92u8 && quote_b == 34u8 && val_end + 1u64 < n {
+                                val_end = val_end + 2u64
+                                continue
+                            }
                             if b == quote_b || b == 10u8 || b == 13u8 { break }
                         } else {
                             if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 ||
@@ -301,7 +420,7 @@ pub fn scrub_text(raw: str) -> ScrubResult {
                         val_end = val_end + 1u64
                     }
                     let cand = slice_bytes_str(raw, val_start, val_end)
-                    if cand.len() >= 6u64 && !cand.starts_with("<") {
+                    if cand.len() >= 6u64 && !is_placeholder_tag(cand) {
                         // Prefer specific provider rule when value matches a known token prefix
                         let tok = next_token(mut seen, mut counts, mut findings, "SECRET", "generic-kv-secret", cand)
                         out.push_str(slice_bytes_str(raw, i, val_start))

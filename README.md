@@ -11,6 +11,9 @@
   </picture>
 </div>
 
+> [!WARNING]
+> **Alpha software — expect heavy bugs.** Open Dev Tools is in early active development. Always verify generated configs, connection strings, and secrets before using them in production.
+
 ---
 
 ## Tools
@@ -26,7 +29,7 @@
 
 ## Privacy & Zero-Socket Architecture
 
-- **Offline by construction:** The Blood core (`core/`) declares `caps: []` (zero network/FS capabilities), and the app displays live Darwin `libproc` socket counts (`0 INET sockets`).
+- **Offline by construction:** The Blood core (`core/`) declares `caps: []` (zero network/FS capabilities), and the app displays live Darwin `libproc` socket counts (`0 INET sockets`). Manual **Check for Updates…** runs out-of-process only when you click it.
 - **Masked by default:** Credentials start masked for screen-share safety (`⌘⇧M` to toggle); you can still copy passwords concealed without revealing them.
 - **Concealed clipboard:** Sensitive copies use `ConcealedType`, `TransientType`, and `.currentHostOnly` so clipboard managers and Handoff skip them.
 
@@ -44,7 +47,9 @@ brew install --cask open-dev-tools
 
 ### Direct `.dmg` Download
 
-Download `OpenDevTools-1.0.1-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
+Download `OpenDevTools-1.1.0-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
+
+> **In-App Updates:** Open **Open Dev Tools → Check for Updates…** (or search `Check for Updates` in `⌘K`) to view changelogs and update in place — supports both **Homebrew Cask** (`brew upgrade --cask`) and **Direct Install** (SHA-256 verified).
 
 > **First Launch (Unsigned Build):** Open Dev Tools is ad-hoc signed (not notarized with a paid Apple Developer account). If macOS Gatekeeper blocks it on first open:
 > - **System Settings:** Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to *Open Dev Tools*.

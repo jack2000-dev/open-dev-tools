@@ -10,7 +10,7 @@ interface ConnStrResult {
   diagnostics?: Array<{ sev: string; code: string; msg: string }>;
   outputs?: {
     uri: string;
-    dotenv: string;
+    env: string;
     cli: string;
     redacted: string;
     jdbc?: string;
@@ -86,7 +86,7 @@ export default function FixConnectionStringCommand() {
             <Action
               title="Copy .env Entry (Concealed)"
               icon={Icon.Document}
-              onAction={() => copyConcealed(".env", result.outputs!.dotenv)}
+              onAction={() => copyConcealed(".env", result.outputs!.env)}
             />
             <Action
               title="Copy CLI Command (Concealed)"

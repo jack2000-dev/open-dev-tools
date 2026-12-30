@@ -32,34 +32,26 @@ if [[ -z "${INPUT//[[:space:]]/}" ]]; then
   exit 1
 fi
 
-RESP="$(printf '%s' "$INPUT" | "$ODT" scrub || true)"
-
-python3 - "$RESP" "$DRY_CLIPBOARD" <<'PY'
-import json
-import subprocess
-import sys
-
-raw, dry = sys.argv[1], sys.argv[2] == "1"
+printf '%s' "$INPUT" | ("$ODT" scrub || true) | python3 -c '
+import json, subprocess, sys
+dry = sys.argv[1] == "1"
+raw = sys.stdin.read()
 try:
     data = json.loads(raw)
 except Exception:
     print("Failed to scrub clipboard")
     sys.exit(1)
-
 if not data.get("ok"):
     print(data.get("error") or "Scrub failed")
     sys.exit(1)
-
 scrubbed = data.get("scrubbed", "")
 count = len(data.get("findings") or [])
-
 if not dry:
     subprocess.run(["pbcopy"], input=scrubbed, text=True, check=True)
-
 if count == 0:
     print("No secrets detected — clipboard unchanged")
 elif count == 1:
     print("Scrubbed 1 secret — safe text copied to clipboard")
 else:
     print(f"Scrubbed {count} secrets — safe text copied to clipboard")
-PY
+' "$DRY_CLIPBOARD"

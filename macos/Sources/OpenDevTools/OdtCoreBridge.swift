@@ -93,8 +93,12 @@ final class OdtCoreBridge: @unchecked Sendable {
         do {
             return try decoder.decode(Res.self, from: respData)
         } catch {
+            #if DEBUG
             let preview = String(data: respData.prefix(240), encoding: .utf8) ?? "<binary>"
             throw OdtBridgeError.decodingFailed("\(error.localizedDescription) — \(preview)")
+            #else
+            throw OdtBridgeError.decodingFailed(error.localizedDescription)
+            #endif
         }
     }
 }

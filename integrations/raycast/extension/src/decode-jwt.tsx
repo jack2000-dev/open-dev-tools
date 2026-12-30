@@ -5,10 +5,13 @@ import { evalOdt } from "./lib/odt";
 interface AuthResult {
   ok: boolean;
   error?: string;
-  kind?: string;
-  alg?: string;
-  summary?: string;
+  scheme?: string;
+  left_title?: string;
+  left_json?: string;
+  right_title?: string;
   redacted_json?: string;
+  status?: string;
+  is_error?: boolean;
 }
 
 export default function DecodeJwtCommand() {
@@ -26,7 +29,7 @@ export default function DecodeJwtCommand() {
         }
         const res = evalOdt<AuthResult>({ tool: "auth", input: text });
         if (!res.ok) {
-          setError(res.error || "Not a valid JWT or Authorization header.");
+          setError(res.status || res.error || "Not a valid JWT or Authorization header.");
           return;
         }
         setResult(res);
@@ -49,10 +52,20 @@ export default function DecodeJwtCommand() {
     // Keep raw redacted string
   }
 
+  let alg = "";
+  if (result?.left_json) {
+    try {
+      const hdr = JSON.parse(result.left_json) as { alg?: string };
+      if (hdr.alg) alg = String(hdr.alg);
+    } catch {
+      // Non-JSON header
+    }
+  }
+
   const markdown = [
-    `## ${result?.kind ?? "Auth"} Inspection (Redacted)`,
-    result?.alg ? `**Algorithm:** \`${result.alg}\`` : "",
-    result?.summary ? `**Summary:** ${result.summary}` : "",
+    `## ${(result?.scheme ?? "auth").toUpperCase()} Inspection (Redacted)`,
+    alg ? `**Algorithm:** \`${alg}\`` : "",
+    result?.status ? `**Status:** ${result.is_error ? "⚠️ " : ""}${result.status}` : "",
     "",
     "```json",
     pretty,

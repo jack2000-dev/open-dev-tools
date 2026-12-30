@@ -63,12 +63,18 @@ jobs:
         env:
           ODT_BIN: ${{ github.workspace }}/build/odt
         run: |
-          ODT_TEST_INPUT="postgres://prod_admin:p@ss#99%raw@db.internal:5432/app?connect_timeout=10" \
-            ./integrations/raycast/scripts/odt-fix-connstr.sh
-          ODT_TEST_INPUT='DB_PASSWORD="s3cr3t!" github_pat_11ABCDEFG0123456789_abcdefghij' \
-            ./integrations/raycast/scripts/odt-scrub-clipboard.sh
-          ODT_TEST_INPUT="Authorization: Basic dXNlcjpwYXNz" \
-            ./integrations/raycast/scripts/odt-decode-jwt.sh
-          ODT_TEST_INPUT=$'apiVersion: v1\nkind: Secret\ndata:\n  API_KEY: c2VjcmV0MTIz' \
-            ./integrations/raycast/scripts/odt-k8s-decode.sh decode
-          ODT_DRY_RUN=1 ./integrations/raycast/scripts/odt-open-tool.sh connstr
+          OUT="$(ODT_TEST_INPUT="postgres://prod_admin:p@ss#99%raw@db.internal:5432/app?connect_timeout=10" ./integrations/raycast/scripts/odt-fix-connstr.sh)"
+          echo "$OUT" | grep -q "Fixed postgres URI"
+          if ODT_TEST_INPUT="hello world" ./integrations/raycast/scripts/odt-fix-connstr.sh >/dev/null 2>&1; then
+            echo "ERROR: odt-fix-connstr.sh should reject non-URI text" >&2
+            exit 1
+          fi
+          OUT="$(ODT_TEST_INPUT='DB_PASSWORD="s3cr3t!" github_pat_11ABCDEFG0123456789_abcdefghij' ./integrations/raycast/scripts/odt-scrub-clipboard.sh)"
+          echo "$OUT" | grep -q "Scrubbed 2 secrets"
+          OUT="$(ODT_TEST_INPUT="eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJ1c3JfMSIsImVtYWlsIjoiZGV2QGFjbWUuaW8ifQ." ./integrations/raycast/scripts/odt-decode-jwt.sh)"
+          echo "$OUT" | grep -q "Algorithm: none"
+          echo "$OUT" | grep -q "WARNING:"
+          OUT="$(ODT_TEST_INPUT=$'apiVersion: v1\nkind: Secret\ndata:\n  API_KEY: c2VjcmV0MTIz' ./integrations/raycast/scripts/odt-k8s-decode.sh decode)"
+          echo "$OUT" | grep -q "Decoded 1 K8s Secret"
+          OUT="$(ODT_DRY_RUN=1 ./integrations/raycast/scripts/odt-open-tool.sh connstr)"
+          [[ "$OUT" == "opendevtools://connstr" ]]

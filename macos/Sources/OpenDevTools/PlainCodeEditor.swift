@@ -2,11 +2,13 @@ import AppKit
 import SwiftUI
 
 private final class MaskAwareTextView: NSTextView {
+    var shouldInterceptPasteForMask: (() -> Bool)?
     var onMaskedPaste: ((String) -> Void)?
     var onBlockedKeyPress: (() -> Void)?
 
     override func paste(_ sender: Any?) {
-        if !isEditable, let onMaskedPaste,
+        let intercept = !isEditable || (shouldInterceptPasteForMask?() ?? false)
+        if intercept, let onMaskedPaste,
            let pasted = NSPasteboard.general.string(forType: .string) {
             onMaskedPaste(pasted)
             return
@@ -17,7 +19,6 @@ private final class MaskAwareTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         if !isEditable {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            // Allow standard Cmd shortcuts (Copy, Select All, Paste, Mask toggle, etc.)
             if flags.contains(.command) || flags.contains(.control) {
                 super.keyDown(with: event)
                 return
@@ -35,13 +36,11 @@ struct PlainCodeEditor: NSViewRepresentable {
     var isEditable: Bool = true
     var maskedDisplay: String? = nil
     var isMaskEnabled: Bool = false
+    var externalRevision: Int = 0
     var language: SyntaxLanguage = .plain
     var maskedLanguage: SyntaxLanguage = .masked
     var onMaskedEdit: ((String) -> Void)? = nil
     var onBlockedKeyPress: (() -> Void)? = nil
-    var showBorder: Bool = false
-    var cornerRadius: CGFloat = 0
-    var trailingPadding: CGFloat = 0
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -61,6 +60,9 @@ struct PlainCodeEditor: NSViewRepresentable {
 
         let tv = MaskAwareTextView(frame: .zero)
         tv.delegate = context.coordinator
+        tv.shouldInterceptPasteForMask = { [weak coord = context.coordinator] in
+            coord?.parent.isMaskEnabled ?? false
+        }
         tv.onMaskedPaste = { [weak coord = context.coordinator] str in
             coord?.handleMaskedPaste(str)
         }
@@ -91,7 +93,6 @@ struct PlainCodeEditor: NSViewRepresentable {
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
 
-        // Disable macOS smart substitutions, spellcheck & link/data detectors
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
         tv.isAutomaticTextReplacementEnabled = false
@@ -121,6 +122,7 @@ struct PlainCodeEditor: NSViewRepresentable {
         context.coordinator.lastWasUnmasked = !isMaskedMode
         context.coordinator.lastLanguage = effectiveLang
         context.coordinator.lastMaskEnabled = isMaskEnabled
+        context.coordinator.lastExternalRevision = externalRevision
         scroll.documentView = tv
         return scroll
     }
@@ -136,15 +138,20 @@ struct PlainCodeEditor: NSViewRepresentable {
             coord.didEditMaskedInCurrentFocus = false
         }
 
-        // If Mask Mode was explicitly turned ON (false -> true), immediately mask even if focused.
-        // Do NOT interrupt active typing from empty when Mask Mode was already ON before typing started!
+        // External commands (Auto-Fix, Undo, Reset, Preset) always refresh even while focused
+        if externalRevision != coord.lastExternalRevision {
+            coord.lastExternalRevision = externalRevision
+            coord.isTypingUnmasked = false
+            coord.didEditMaskedInCurrentFocus = false
+        }
+
+        // If Mask Mode was explicitly turned ON (false -> true), immediately mask even if focused
         if isMaskEnabled && !coord.lastMaskEnabled && !text.isEmpty {
             coord.isTypingUnmasked = false
             coord.didEditMaskedInCurrentFocus = false
         }
         coord.lastMaskEnabled = isMaskEnabled
 
-        // Empty editors and active raw-typing sessions from empty stay directly editable (zero mid-typing lockout)
         let effectiveMasked: String?
         if text.isEmpty || (coord.isTypingUnmasked && isFocused) {
             effectiveMasked = nil
@@ -162,8 +169,7 @@ struct PlainCodeEditor: NSViewRepresentable {
         let effectiveLang = isUnmasked ? language : maskedLanguage
         let desired = effectiveMasked ?? text
 
-        // While user is actively typing inline inside a masked Connection String (e.g. typing trailing '&' or '?'),
-        // don't overwrite tv.string from a normalized outputs.redacted unless mask/appearance state changed externally.
+        // While user is actively typing inline inside a masked Connection String, don't overwrite from normalized outputs.redacted
         if !isUnmasked && onMaskedEdit != nil && isFocused && coord.didEditMaskedInCurrentFocus {
             if appearanceName == coord.lastAppearanceName && effectiveLang == coord.lastLanguage && !coord.lastWasUnmasked {
                 return
@@ -175,7 +181,6 @@ struct PlainCodeEditor: NSViewRepresentable {
             || effectiveLang != coord.lastLanguage
         let textChanged = desired != coord.lastDisplayedText
 
-        // O(1) fast-path skip during sidebar animations & unrelated redraws
         guard styleChanged || textChanged else { return }
 
         let baseFont = SyntaxHighlighter.monoFont(size: fontSize, weight: .regular)
@@ -199,8 +204,8 @@ struct PlainCodeEditor: NSViewRepresentable {
             return
         }
 
-        if !isUnmasked && onMaskedEdit == nil {
-            // Never let active IME composition leak secrets when Mask Mode turns on
+        // Always abort active IME composition when transitioning into Mask Mode
+        if !isUnmasked && (onMaskedEdit == nil || coord.lastWasUnmasked) {
             if tv.hasMarkedText() { tv.unmarkText() }
         } else if tv.hasMarkedText() {
             return
@@ -226,7 +231,6 @@ struct PlainCodeEditor: NSViewRepresentable {
         coord.lastWasUnmasked = isUnmasked
         coord.lastLanguage = effectiveLang
 
-        // Clamp selection ranges safely to avoid NSRangeException when text shrinks
         let maxLen = (desired as NSString).length
         let clamped: [NSValue] = oldRanges.map { val in
             let r = val.rangeValue
@@ -246,6 +250,7 @@ struct PlainCodeEditor: NSViewRepresentable {
         var isTypingUnmasked: Bool = false
         var didEditMaskedInCurrentFocus: Bool = false
         var lastMaskEnabled: Bool = false
+        var lastExternalRevision: Int = 0
         private var isHighlighting: Bool = false
 
         init(_ parent: PlainCodeEditor) { self.parent = parent }
@@ -269,10 +274,12 @@ struct PlainCodeEditor: NSViewRepresentable {
             isTypingUnmasked = false
             didEditMaskedInCurrentFocus = false
             guard let tv = notification.object as? NSTextView else { return }
-            // Re-apply masked display on blur if Mask Mode is ON and text is non-empty
-            if !parent.text.isEmpty, let masked = parent.maskedDisplay, masked != tv.string {
+            if !parent.text.isEmpty, let masked = parent.maskedDisplay {
                 let baseFont = SyntaxHighlighter.monoFont(size: parent.fontSize, weight: .regular)
-                tv.string = masked
+                tv.isEditable = parent.isEditable && (parent.onMaskedEdit != nil)
+                if masked != tv.string {
+                    tv.string = masked
+                }
                 if let storage = tv.textStorage {
                     SyntaxHighlighter.apply(
                         to: storage,
@@ -283,6 +290,7 @@ struct PlainCodeEditor: NSViewRepresentable {
                     )
                 }
                 tv.typingAttributes = [.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor]
+                tv.undoManager?.removeAllActions()
                 lastDisplayedText = masked
                 lastWasUnmasked = false
                 lastLanguage = parent.maskedLanguage
@@ -317,7 +325,6 @@ struct PlainCodeEditor: NSViewRepresentable {
             guard lastWasUnmasked || isTypingUnmasked else { return }
             isTypingUnmasked = true
 
-            // Preserve IME composition underline/candidates until committed
             if !tv.hasMarkedText(), let storage = tv.textStorage {
                 isHighlighting = true
                 let baseFont = SyntaxHighlighter.monoFont(size: parent.fontSize, weight: .regular)
@@ -345,6 +352,7 @@ struct CodeEditorCard: View {
     var isEditable: Bool = true
     var maskedDisplay: String? = nil
     var isMaskEnabled: Bool = false
+    var externalRevision: Int = 0
     var language: SyntaxLanguage = .plain
     var maskedLanguage: SyntaxLanguage = .masked
     var onMaskedEdit: ((String) -> Void)? = nil
@@ -357,11 +365,12 @@ struct CodeEditorCard: View {
             fontSize: fontSize,
             isEditable: isEditable,
             maskedDisplay: maskedDisplay,
+            isMaskEnabled: isMaskEnabled,
+            externalRevision: externalRevision,
             language: language,
             maskedLanguage: maskedLanguage,
             onMaskedEdit: onMaskedEdit,
-            onBlockedKeyPress: onBlockedKeyPress,
-            trailingPadding: trailingPadding
+            onBlockedKeyPress: onBlockedKeyPress
         )
         .padding(.vertical, 2)
         .padding(.leading, 2)

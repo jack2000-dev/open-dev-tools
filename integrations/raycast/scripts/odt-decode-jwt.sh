@@ -30,34 +30,37 @@ if [[ -z "${INPUT//[[:space:]]/}" ]]; then
   exit 1
 fi
 
-RESP="$(printf '%s' "$INPUT" | "$ODT" auth || true)"
-
-python3 - "$RESP" <<'PY'
-import json
-import sys
-
+printf '%s' "$INPUT" | ("$ODT" auth || true) | python3 -c '
+import json, sys
+raw = sys.stdin.read()
 try:
-    data = json.loads(sys.argv[1])
+    data = json.loads(raw)
 except Exception:
     print("Could not decode JWT or Authorization header")
     sys.exit(1)
-
 if not data.get("ok"):
-    print(data.get("error") or "Not a valid JWT or Auth header")
+    print(data.get("status") or data.get("error") or "Not a valid JWT or Auth header")
     sys.exit(1)
-
-kind = data.get("kind", "auth")
-print(f"Kind: {kind}")
-if data.get("alg"):
-    print(f"Algorithm: {data['alg']}")
-if data.get("summary"):
-    print(f"Summary: {data['summary']}")
+scheme = data.get("scheme") or "auth"
+print(f"Scheme: {scheme}")
+left_json = data.get("left_json") or ""
+if left_json:
+    try:
+        hdr = json.loads(left_json)
+        if isinstance(hdr, dict) and hdr.get("alg"):
+            alg = hdr["alg"]
+            print(f"Algorithm: {alg}")
+    except Exception:
+        pass
+status = data.get("status") or ""
+if status:
+    prefix = "WARNING: " if data.get("is_error") else "Status: "
+    print(f"{prefix}{status}")
 print("")
 print("--- Redacted Payload (safe to share) ---")
 redacted = data.get("redacted_json") or ""
 try:
-    parsed = json.loads(redacted)
-    print(json.dumps(parsed, indent=2))
+    print(json.dumps(json.loads(redacted), indent=2))
 except Exception:
     print(redacted)
-PY
+'

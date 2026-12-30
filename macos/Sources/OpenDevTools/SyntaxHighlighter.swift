@@ -275,9 +275,23 @@ enum SyntaxHighlighter {
 
     private static let uOdtSecPrefix = asciiUnits("__ODT_SEC_")
     private static let uOdtSecSuffix = asciiUnits("__")
+    private static let uOdtSecBare = asciiUnits("__ODT_SEC__")
     private static let uRedactedTag = asciiUnits("<REDACTED>")
+    private static let uExportSpace = asciiUnits("export ")
+    private static let uTrueWord = asciiUnits("true")
+    private static let uFalseWord = asciiUnits("false")
+    private static let uNullWord = asciiUnits("null")
+    private static let uYamlDocSep = asciiUnits("---")
+    private static let uYamlDocEnd = asciiUnits("...")
+    private static let uAuthHeader = asciiUnits("authorization:")
+    private static let uBearerSpace = asciiUnits("bearer ")
+    private static let uBasicSpace = asciiUnits("basic ")
 
     private static func scanPlaceholderToken(_ u: [UInt16], at pos: Int) -> Int? {
+        // __ODT_SEC__ (sensitive query params)
+        if matchesASCII(u, at: pos, uOdtSecBare) {
+            return pos + uOdtSecBare.count
+        }
         // __ODT_SEC_1__
         if matchesASCII(u, at: pos, uOdtSecPrefix) {
             var i = pos + uOdtSecPrefix.count
@@ -377,7 +391,7 @@ enum SyntaxHighlighter {
         guard start < end else { return out }
 
         // Handle optional `export KEY="..."` or `DATABASE_URL=...` wrapper
-        if matchesASCII(u, at: start, asciiUnits("export ")) {
+        if matchesASCII(u, at: start, uExportSpace) {
             out.append(HighlightSpan(range: NSRange(location: start, length: 6), color: .systemPurple, weight: .semibold))
             start += 7
             while start < end && (u[start] == uSpace || u[start] == uTab) { start += 1 }
@@ -780,7 +794,23 @@ enum SyntaxHighlighter {
     private static func highlightADONet(_ u: [UInt16], start: Int, end: Int, highlightBroken: Bool, into out: inout [HighlightSpan]) {
         var segStart = start
         var i = start
+        var inQuote: UInt16 = 0
         while i <= end {
+            if i < end {
+                let c = u[i]
+                if inQuote != 0 {
+                    if c == inQuote {
+                        if i + 1 < end && u[i + 1] == inQuote { i += 2; continue }
+                        inQuote = 0
+                    }
+                    i += 1
+                    continue
+                } else if c == uQuote || c == uSQuote {
+                    inQuote = c
+                    i += 1
+                    continue
+                }
+            }
             if i == end || u[i] == uSemi {
                 if i > segStart {
                     var eqPos: Int? = nil
@@ -919,17 +949,17 @@ enum SyntaxHighlighter {
             }
 
             // true / false / null
-            if matchesASCII(u, at: i, asciiUnits("true")) && (i + 4 >= n || !isIdentChar(u[i + 4])) {
+            if matchesASCII(u, at: i, uTrueWord) && (i + 4 >= n || !isIdentChar(u[i + 4])) {
                 out.append(HighlightSpan(range: NSRange(location: i, length: 4), color: .systemPurple, weight: .semibold))
                 i += 4
                 continue
             }
-            if matchesASCII(u, at: i, asciiUnits("false")) && (i + 5 >= n || !isIdentChar(u[i + 5])) {
+            if matchesASCII(u, at: i, uFalseWord) && (i + 5 >= n || !isIdentChar(u[i + 5])) {
                 out.append(HighlightSpan(range: NSRange(location: i, length: 5), color: .systemPurple, weight: .semibold))
                 i += 5
                 continue
             }
-            if matchesASCII(u, at: i, asciiUnits("null")) && (i + 4 >= n || !isIdentChar(u[i + 4])) {
+            if matchesASCII(u, at: i, uNullWord) && (i + 4 >= n || !isIdentChar(u[i + 4])) {
                 out.append(HighlightSpan(range: NSRange(location: i, length: 4), color: .systemPurple, weight: .semibold))
                 i += 4
                 continue
@@ -959,7 +989,7 @@ enum SyntaxHighlighter {
                 // Full-line comment
                 if u[indent] == uHash {
                     out.append(HighlightSpan(range: NSRange(location: indent, length: contentEnd - indent), color: .tertiaryLabelColor))
-                } else if matchesASCII(u, at: indent, asciiUnits("---")) || matchesASCII(u, at: indent, asciiUnits("...")) {
+                } else if matchesASCII(u, at: indent, uYamlDocSep) || matchesASCII(u, at: indent, uYamlDocEnd) {
                     out.append(HighlightSpan(range: NSRange(location: indent, length: contentEnd - indent), color: .tertiaryLabelColor, weight: .semibold))
                 } else {
                     // Find trailing unquoted comment
@@ -1062,7 +1092,7 @@ enum SyntaxHighlighter {
                 if u[pos] == uHash {
                     out.append(HighlightSpan(range: NSRange(location: pos, length: contentEnd - pos), color: .tertiaryLabelColor))
                 } else {
-                    if matchesASCII(u, at: pos, asciiUnits("export ")) {
+                    if matchesASCII(u, at: pos, uExportSpace) {
                         out.append(HighlightSpan(range: NSRange(location: pos, length: 6), color: .systemPurple, weight: .semibold))
                         pos += 7
                         while pos < contentEnd && (u[pos] == uSpace || u[pos] == uTab) { pos += 1 }
@@ -1140,7 +1170,7 @@ enum SyntaxHighlighter {
         guard pos < n else { return out }
 
         // Optional `Authorization:` header label
-        if matchesASCIICaseInsensitive(u, at: pos, lower: asciiUnits("authorization:")) {
+        if matchesASCIICaseInsensitive(u, at: pos, lower: uAuthHeader) {
             out.append(HighlightSpan(range: NSRange(location: pos, length: 13), color: .systemBlue, weight: .medium))
             out.append(HighlightSpan(range: NSRange(location: pos + 13, length: 1), color: .secondaryLabelColor))
             pos += 14
@@ -1148,11 +1178,11 @@ enum SyntaxHighlighter {
         }
 
         // `Bearer` or `Basic`
-        if matchesASCIICaseInsensitive(u, at: pos, lower: asciiUnits("bearer ")) {
+        if matchesASCIICaseInsensitive(u, at: pos, lower: uBearerSpace) {
             out.append(HighlightSpan(range: NSRange(location: pos, length: 6), color: .systemPurple, weight: .semibold))
             pos += 7
             while pos < n && isWS(u[pos]) { pos += 1 }
-        } else if matchesASCIICaseInsensitive(u, at: pos, lower: asciiUnits("basic ")) {
+        } else if matchesASCIICaseInsensitive(u, at: pos, lower: uBasicSpace) {
             out.append(HighlightSpan(range: NSRange(location: pos, length: 5), color: .systemPurple, weight: .semibold))
             pos += 6
             while pos < n && isWS(u[pos]) { pos += 1 }
@@ -1202,7 +1232,9 @@ enum SyntaxHighlighter {
                 let q = u[i]
                 let start = i
                 i += 1
-                while i < n && u[i] != q { i += 1 }
+                while i < n && u[i] != q {
+                    if q == uQuote && u[i] == uBackslash && i + 1 < n { i += 2 } else { i += 1 }
+                }
                 if i < n { i += 1 }
                 out.append(HighlightSpan(range: NSRange(location: start, length: i - start), color: .systemGreen))
                 highlightPlaceholdersAndEscapes(u, start: start, end: i, into: &out)

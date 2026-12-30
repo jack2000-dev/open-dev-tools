@@ -146,6 +146,81 @@ check("json-dotted-key-path", r["ok"] and r["diffs"][0]["path"] == '$["a.b"]', r
 r, _ = run_eval({"tool": "json", "action": "diff", "a": '{bad', "b": '{}'})
 check("json-specific-error-a", not r["ok"] and "Payload A" in r["error"], r)
 
+# --- 7. v1.1.0 Security & Parser Audit Regressions ---
+# 7.1 Scrubber URI passwords with #, /, ? (no plaintext leaks!)
+r, _ = run_eval({"tool": "scrub", "input": "ERROR: postgres://prod_admin:p@ss#99%raw@db.internal:5432/billing"})
+check("scrub-uri-hash-password", len(r["findings"]) == 1 and "ss#99" not in r["scrubbed"] and "<DB_PASS_1>@db.internal" in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": "postgres://prod_admin:pass#99raw@db.internal:5432/billing"})
+check("scrub-uri-hash-only-password", len(r["findings"]) == 1 and "pass#99raw" not in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": "mongodb+srv://app_svc:m@ngo/key?v=1@cluster0.xyz99.mongodb.net:27017/orders"})
+check("scrub-mongo-slash-q-password", len(r["findings"]) == 1 and "ngo/key" not in r["scrubbed"] and "<DB_PASS_1>@cluster0.xyz99.mongodb.net" in r["scrubbed"], r)
+
+# 7.2 Scrubber JSON Authorization, escaped quotes, spaced KV, single-line JSON PEM
+r, _ = run_eval({"tool": "scrub", "input": '{"Authorization": "Basic dXNlcjpwYXNzMTIz"}'})
+check("scrub-json-authorization", len(r["findings"]) == 1 and "dXNlcjpwYXNzMTIz" not in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": r'DB_PASSWORD="prefix123\"bar_secret_99"'})
+check("scrub-kv-escaped-quote", len(r["findings"]) == 1 and "bar_secret_99" not in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": 'DB_PASSWORD = "super_secret_password_123"'})
+check("scrub-kv-spaced-eq", len(r["findings"]) == 1 and "super_secret_password_123" not in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": r'{"key": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"}'})
+check("scrub-json-singleline-pem", len(r["findings"]) == 1 and "MIIEowIBAAKCAQEA" not in r["scrubbed"], r)
+
+# 7.3 Malformed JWT payload starting with '{' must fail closed (never leak raw claims)
+import base64
+b64u = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+bad_jwt = f"{b64u('{bad')}.{b64u('{\"email\":\"alice@secret.com\", BROKEN}')}.sig"
+r, _ = run_eval({"tool": "auth", "input": bad_jwt})
+check("jwt-malformed-fail-closed", (not r["ok"]) and "alice@secret.com" not in r.get("redacted_json", ""), r)
+
+# 7.4 Prisma brace password, ADO.NET password with ://, build_from_fields(adonet, hosts=[])
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "sqlserver://db.internal:1433;database=app;user=sa;password={pa;ss=leak};encrypt=true"})
+check("prisma-brace-password-redact", r["password"] == "pa;ss=leak" and "ss=leak" not in r["outputs"]["redacted"], r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": 'Server=db.internal,1433;Database=app;User Id=sa;Password="http://mysecret";Encrypt=True'})
+check("adonet-scheme-in-password-redact", r["is_ado_net"] and "mysecret" not in r["outputs"]["redacted"], r)
+
+r, _ = run_eval({"tool": "connstr", "action": "build", "scheme": "adonet", "username": "sa", "password": "MySecretPassword", "hosts": [], "database": "app", "params": []})
+check("adonet-build-empty-host-redact", r["is_ado_net"] and "MySecretPassword" not in r["outputs"]["redacted"], r)
+
+# 7.5 URI @ in fragment / path / query & IPv6 Prisma sqlserver
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgres://user:pass@db.example.com:5432/mydb#owner@team.com"})
+check("uri-at-in-fragment", r["hosts"][0]["host"] == "db.example.com" and r["database"] == "mydb", r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgres://user:pass@db.example.com:5432/db@v2"})
+check("uri-at-in-path", r["hosts"][0]["host"] == "db.example.com" and r["database"] == "db@v2", r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgres://user:pass@db.example.com:5432/mydb?callback=alice@example.com/hook"})
+check("uri-at-in-query", r["hosts"][0]["host"] == "db.example.com" and r["database"] == "mydb", r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "sqlserver://[::1];database=app;user=sa;password=secret"})
+check("prisma-ipv6-host", r["hosts"][0]["host"] == "[::1]" and r["hosts"][0]["port"] == "", r)
+
+# 7.6 .env diff no false-positive on "asia" / "akia"
+r, _ = run_eval({
+    "tool": "env_diff",
+    "example": "NEXT_PUBLIC_REGION=\nNEXT_PUBLIC_TIMEZONE=\nNEXT_PUBLIC_COUNTRY=",
+    "local": "NEXT_PUBLIC_REGION=asia-east1\nNEXT_PUBLIC_TIMEZONE=Asia/Tokyo\nNEXT_PUBLIC_COUNTRY=Slovakia"
+})
+check("env-diff-no-asia-fp", r["issues"] == 0, r)
+
+# 7.7 K8s ConfigMap order, quoted kind, List, and |- with blank line
+r, _ = run_eval({"tool": "k8s", "action": "decode", "input": "apiVersion: v1\ndata:\n  TOKEN: aGVsbG8=\nkind: ConfigMap\n"})
+check("k8s-configmap-data-before-kind", r["converted"] == 0 and "stringData:" not in r["output"], r)
+
+r, _ = run_eval({"tool": "k8s", "action": "decode", "input": 'apiVersion: v1\nkind: "Secret"\ndata:\n  API_KEY: c2VjcmV0\n'})
+check("k8s-quoted-secret-kind", r["converted"] == 1 and "stringData:" in r["output"], r)
+
+r, _ = run_eval({"tool": "k8s", "action": "decode", "input": "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Secret\n  data:\n    API_KEY: c2VjcmV0\n"})
+check("k8s-list-secret-decode", r["converted"] == 1 and "stringData:" in r["output"], r)
+
+r, _ = run_eval({"tool": "k8s", "action": "encode", "input": "apiVersion: v1\nkind: Secret\nstringData:\n  KEY1: |-\n    hello\n\n  KEY2: world\n"})
+check("k8s-strip-chomp-blank-sep", r["converted"] == 2 and "KEY1: aGVsbG8=" in r["output"], r)
+
 print(f"REAL-USAGE TEST SUITE: passed={passed} failed={failed}")
 sys.exit(0 if failed == 0 else 1)
 PY

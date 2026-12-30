@@ -29,6 +29,7 @@ struct JwtAuthView: View {
                     text: $store.input,
                     fontSize: 12,
                     maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? store.maskedInputPreview : nil,
+                    isMaskEnabled: nav.maskSecrets,
                     language: .authHeader,
                     maskedLanguage: .masked,
                     onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
@@ -142,19 +143,22 @@ struct JwtAuthView: View {
         if r.is_error { return (r.status, .red) }
         if r.has_exp {
             let now = Int64(Date().timeIntervalSince1970)
-            let diff = r.exp_epoch - now
-            let absSec = abs(diff)
+            let (diff, overflow) = r.exp_epoch.subtractingReportingOverflow(now)
+            let isPast = overflow ? (r.exp_epoch < now) : (diff < 0)
+            let absSec: UInt64 = overflow ? UInt64.max : diff.magnitude
             let label: String
             if absSec < 60 {
                 label = "<1m"
             } else if absSec < 3600 {
                 label = "\(absSec / 60)m"
-            } else if absSec < 86400 {
+            } else if absSec < 86_400 {
                 label = "\(absSec / 3600)h \((absSec % 3600) / 60)m"
+            } else if absSec < 86_400 * 36_500 {
+                label = "\(absSec / 86_400)d"
             } else {
-                label = "\(absSec / 86400)d"
+                label = ">100y"
             }
-            return diff < 0 ? ("Expired \(label) ago", .red) : ("Valid (\(label) left)", .green)
+            return isPast ? ("Expired \(label) ago", .red) : ("Valid (\(label) left)", .green)
         }
         return (r.status, .secondary)
     }
