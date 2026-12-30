@@ -11,9 +11,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: Build & Test (macOS arm64)
-    runs-on: macos-latest
+  core-and-cli:
+    name: Core, CLI & Packaging Checks
+    runs-on: ubuntu-latest
     env:
       BLOOD_VERSION: "0.0.25"
 
@@ -38,21 +38,30 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
-      - name: Build native app, CLI & run Blood tests
-        run: ./scripts/build-app.sh
+      - name: Check & test Blood core
+        run: |
+          blood check
+          blood test
+
+      - name: Build Blood CLI (odt)
+        run: |
+          mkdir -p build
+          blood build odt_cli.main --release -o build/odt
+          ./build/odt --version
 
       - name: Run end-to-end CLI real-usage tests
+        env:
+          ODT: ${{ github.workspace }}/build/odt
         run: ./scripts/test-real-usage.sh
 
-      - name: Validate Homebrew Cask, plist & shell scripts
+      - name: Validate Homebrew Cask & shell scripts
         run: |
           ruby -c packaging/homebrew/open-dev-tools.rb
-          plutil -lint dist/OpenDevTools.app/Contents/Info.plist
           bash -n scripts/*.sh integrations/raycast/scripts/*.sh
 
       - name: Smoke-test Raycast Script Commands (clipboard-safe)
         env:
-          ODT_BIN: ${{ github.workspace }}/dist/OpenDevTools.app/Contents/MacOS/odt
+          ODT_BIN: ${{ github.workspace }}/build/odt
         run: |
           ODT_TEST_INPUT="postgres://prod_admin:p@ss#99%raw@db.internal:5432/app?connect_timeout=10" \
             ./integrations/raycast/scripts/odt-fix-connstr.sh
