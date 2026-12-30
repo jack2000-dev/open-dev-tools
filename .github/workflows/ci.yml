@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (macOS arm64)
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       BLOOD_VERSION: "0.0.25"
 
