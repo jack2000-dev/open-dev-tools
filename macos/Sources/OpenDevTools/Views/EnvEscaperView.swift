@@ -43,7 +43,10 @@ struct EnvEscaperView: View {
                 CodeEditorCard(
                     text: $store.rawValue,
                     fontSize: 12,
-                    maskedDisplay: nav.maskSecrets ? "•••••••••••• (\(store.rawValue.count) chars hidden)" : nil
+                    maskedDisplay: (nav.maskSecrets && !store.rawValue.isEmpty)
+                        ? "•••••••••••• (\(store.rawValue.count) chars hidden)"
+                        : nil,
+                    onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                 )
                 .frame(height: 108)
             }
@@ -119,9 +122,12 @@ struct EnvEscaperView: View {
                     CodeEditorCard(
                         text: $store.envExample,
                         fontSize: 12,
-                        maskedDisplay: nav.maskSecrets ? EnvEscaperStore.maskEnvLines(store.envExample) : nil,
+                        maskedDisplay: (nav.maskSecrets && !store.envExample.isEmpty)
+                            ? EnvEscaperStore.maskEnvLines(store.envExample)
+                            : nil,
                         language: .dotenv,
-                        maskedLanguage: .dotenv
+                        maskedLanguage: .dotenv,
+                        onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                     )
                     .frame(height: 160)
                 }
@@ -134,9 +140,12 @@ struct EnvEscaperView: View {
                     CodeEditorCard(
                         text: $store.envLocal,
                         fontSize: 12,
-                        maskedDisplay: nav.maskSecrets ? EnvEscaperStore.maskEnvLines(store.envLocal) : nil,
+                        maskedDisplay: (nav.maskSecrets && !store.envLocal.isEmpty)
+                            ? EnvEscaperStore.maskEnvLines(store.envLocal)
+                            : nil,
                         language: .dotenv,
-                        maskedLanguage: .dotenv
+                        maskedLanguage: .dotenv,
+                        onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                     )
                     .frame(height: 160)
                 }

@@ -36,6 +36,7 @@
 
 ```bash
 brew tap jack2000-dev/tap
+brew trust jack2000-dev/tap   # required once on newer Homebrew for third-party taps
 brew install --cask open-dev-tools
 ```
 
@@ -43,12 +44,11 @@ brew install --cask open-dev-tools
 
 ### Direct `.dmg` Download
 
-1. Download `OpenDevTools-1.0.0-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
-2. Because open-source builds are ad-hoc signed, if macOS Gatekeeper warns on first launch, run:
+Download `OpenDevTools-1.0.1-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
 
-```bash
-xattr -dr com.apple.quarantine /Applications/OpenDevTools.app
-```
+> **First Launch (Unsigned Build):** Open Dev Tools is ad-hoc signed (not notarized with a paid Apple Developer account). If macOS Gatekeeper blocks it on first open:
+> - **System Settings:** Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** next to *Open Dev Tools*.
+> - **Or Terminal:** `xattr -dr com.apple.quarantine /Applications/OpenDevTools.app`
 
 ### Build from Source
 

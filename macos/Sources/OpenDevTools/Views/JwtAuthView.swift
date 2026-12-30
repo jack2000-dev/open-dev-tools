@@ -28,9 +28,10 @@ struct JwtAuthView: View {
                 CodeEditorCard(
                     text: $store.input,
                     fontSize: 12,
-                    maskedDisplay: nav.maskSecrets ? store.maskedInputPreview : nil,
+                    maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? store.maskedInputPreview : nil,
                     language: .authHeader,
-                    maskedLanguage: .masked
+                    maskedLanguage: .masked,
+                    onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                 )
                 .frame(height: 84)
             }
@@ -136,6 +137,7 @@ struct JwtAuthView: View {
     }
 
     private var expiryStatus: (text: String, color: Color)? {
+        guard !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard let r = store.result else { return nil }
         if r.is_error { return (r.status, .red) }
         if r.has_exp {

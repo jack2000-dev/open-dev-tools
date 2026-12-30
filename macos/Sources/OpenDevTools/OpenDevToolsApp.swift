@@ -85,6 +85,39 @@ struct OpenDevToolsApp: App {
         window.setContentSize(NSSize(width: 1040, height: 660))
         window.layoutIfNeeded()
 
+        // Capture fresh empty default launch state first
+        appearanceRaw = AppAppearance.dark.rawValue
+        applyAppearance(.dark)
+        try? await Task.sleep(for: .milliseconds(250))
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        captureWindow(window, to: dirURL.appendingPathComponent("00-fresh-empty.png"))
+
+        // Populate sample fixtures for visual regression snapshots (01..16)
+        container.conn.loadPreset(.postgres, nav: container.nav)
+        container.env.rawValue = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN$secret'quote\"line\n-----END PRIVATE KEY-----"
+        container.env.envExample = "DATABASE_URL=\nREDIS_URL=\nNEXT_PUBLIC_APP_URL="
+        container.env.envLocal = "DATABASE_URL=postgres://dev:localpw@localhost:5432/app\nNEXT_PUBLIC_APP_URL=http://localhost:3000\nNEXT_PUBLIC_STRIPE_SECRET=sk_live_51DemoExposedKey9911"
+        container.scrub.input = """
+        curl https://api.acme.internal/v1/charge \\
+          -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfNDIiLCJlbWFpbCI6ImRldkBhY21lLmlvIn0.DemoSigXYZ123'
+        ERROR: postgres://prod_admin:p@ss#99%raw@db.internal:5432/billing
+        STRIPE_KEY=sk_live_51N9xDemoKey94aF998877  GH=ghp_DemoTokenValue1234567890abcdef
+        """
+        container.jwt.input = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfOGY5MmEiLCJlbWFpbCI6ImRldkBhY21lLmludGVybmFsIiwiaXNzIjoiaHR0cHM6Ly9hdXRoLmFjbWUuaW50ZXJuYWwiLCJleHAiOjE3MDAwMDAwMDAsInNjb3BlIjoicmVhZDpiaWxsaW5nIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        container.k8s.input = """
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: billing-db-creds
+        type: Opaque
+        data:
+          DATABASE_URL: cG9zdGdyZXM6Ly9hcHA6cEAzcyNkYkAxMC4wLjAuMjo1NDMyL2JpbGxpbmc=
+          WEBHOOK_SECRET: d2hzZWNfZGVtb185OTg4Nzc2Ng==
+        """
+        container.json.payloadA = "{\n  \"service\": \"billing\",\n  \"timeoutMs\": 5000,\n  \"ssl\": { \"mode\": \"require\" }\n}"
+        container.json.payloadB = "{\n  \"ssl\": { \"mode\": \"verify-full\" },\n  \"service\": \"billing\",\n  \"timeoutMs\": 8000,\n  \"region\": \"us-east-1\"\n}"
+
         let steps: [(name: String, mode: AppAppearance, tool: ToolID, mask: Bool, palette: Bool, sidebar: Bool)] = [
             ("01-connstr-light.png", .light, .connstr, false, false, true),
             ("02-connstr-dark.png", .dark, .connstr, false, false, true),

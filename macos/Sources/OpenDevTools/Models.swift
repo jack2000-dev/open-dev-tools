@@ -369,7 +369,7 @@ final class NavStore: ObservableObject {
 
 @MainActor
 final class ConnStrStore: ObservableObject {
-    @Published var rawInput: String = DatabaseDialect.postgres.samplePreset
+    @Published var rawInput: String = ""
     @Published var result: ConnStrResultDTO? = nil
     @Published var undoStack: String? = nil
     @Published var showDetails: Bool = false
@@ -381,7 +381,7 @@ final class ConnStrStore: ObservableObject {
     @Published var username: String = ""
     @Published var password: String = ""
     @Published var database: String = ""
-    @Published var hosts: [HostPortDTO] = []
+    @Published var hosts: [HostPortDTO] = [HostPortDTO(host: "", port: "")]
     @Published var params: [ParamItemDTO] = []
     @Published var outputResult: ConnStrResultDTO? = nil
     @Published var isEditedFromInput: Bool = false
@@ -406,8 +406,32 @@ final class ConnStrStore: ObservableObject {
     }
 
     func ensureInitialized(nav: NavStore) {
-        if result == nil {
+        if result == nil && !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parseRaw(rawInput, nav: nav, clearUndo: false)
+        }
+    }
+
+    func selectDialect(_ dialect: DatabaseDialect, nav: NavStore) {
+        nav.selectedDialect = dialect
+        nav.selectedTool = .connstr
+        ensureValidOutputFormat(for: dialect)
+        scheme = dialect.protocolVariants.first?.value ?? dialect.rawValue
+        if scheme == "mongodb+srv", let first = hosts.first {
+            hosts = [HostPortDTO(id: first.id, host: first.host, port: "")]
+        }
+        let hasAnyField = !(hosts.first?.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !database.isEmpty || !username.isEmpty || !password.isEmpty
+        if !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyField {
+            rebuildFromFields(nav: nav)
+        }
+    }
+
+    func updateMaskedInlineInput(_ edited: String, nav: NavStore) {
+        if edited.contains("__ODT_SEC_1__") && !password.isEmpty {
+            let restored = edited.replacingOccurrences(of: "__ODT_SEC_1__", with: password)
+            updateRawInput(restored, nav: nav)
+        } else {
+            updateRawInput(edited, nav: nav)
         }
     }
 
@@ -443,6 +467,24 @@ final class ConnStrStore: ObservableObject {
 
     func parseRaw(_ raw: String, nav: NavStore, clearUndo: Bool) {
         if clearUndo { undoStack = nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            lastParsedRaw = raw
+            isEditedFromInput = false
+            result = nil
+            outputResult = nil
+            username = ""
+            password = ""
+            database = ""
+            if hosts.isEmpty {
+                hosts = [HostPortDTO(host: "", port: "")]
+            } else {
+                hosts = [HostPortDTO(id: hosts[0].id, host: "", port: "")]
+            }
+            params = []
+            nav.connIssueCount = 0
+            return
+        }
         guard raw != lastParsedRaw || result == nil else { return }
         lastParsedRaw = raw
         isEditedFromInput = false
@@ -579,10 +621,10 @@ final class ConnStrStore: ObservableObject {
 @MainActor
 final class EnvEscaperStore: ObservableObject {
     @Published var tab: String = "escape"
-    @Published var rawValue: String = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN$secret'quote\"line\n-----END PRIVATE KEY-----"
+    @Published var rawValue: String = ""
     @Published var escResult: EscapeResultDTO? = nil
-    @Published var envExample: String = "DATABASE_URL=\nREDIS_URL=\nNEXT_PUBLIC_APP_URL="
-    @Published var envLocal: String = "DATABASE_URL=postgres://dev:localpw@localhost:5432/app\nNEXT_PUBLIC_APP_URL=http://localhost:3000\nNEXT_PUBLIC_STRIPE_SECRET=sk_live_51DemoExposedKey9911"
+    @Published var envExample: String = ""
+    @Published var envLocal: String = ""
     @Published var envDiff: EnvDiffResultDTO? = nil
 
     private var lastEscInput: String? = nil
@@ -600,6 +642,11 @@ final class EnvEscaperStore: ObservableObject {
     }
 
     func runEscape(nav: NavStore) {
+        if rawValue.isEmpty {
+            lastEscInput = ""
+            escResult = nil
+            return
+        }
         guard rawValue != lastEscInput || escResult == nil else { return }
         lastEscInput = rawValue
         do {
@@ -610,6 +657,12 @@ final class EnvEscaperStore: ObservableObject {
     }
 
     func runEnvDiff(nav: NavStore) {
+        if envExample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && envLocal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastDiffKey = "\u{0}"
+            envDiff = nil
+            return
+        }
         let key = envExample + "\u{0}" + envLocal
         guard key != lastDiffKey || envDiff == nil else { return }
         lastDiffKey = key
@@ -658,18 +711,18 @@ final class EnvEscaperStore: ObservableObject {
 
 @MainActor
 final class ScrubberStore: ObservableObject {
-    @Published var input: String = """
-    curl https://api.acme.internal/v1/charge \\
-      -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfNDIiLCJlbWFpbCI6ImRldkBhY21lLmlvIn0.DemoSigXYZ123'
-    ERROR: postgres://prod_admin:p@ss#99%raw@db.internal:5432/billing
-    STRIPE_KEY=sk_live_51N9xDemoKey94aF998877  GH=ghp_DemoTokenValue1234567890abcdef
-    """
+    @Published var input: String = ""
     @Published var result: ScrubResultDTO? = nil
     private var lastInput: String? = nil
 
     private struct ScrubReq: Encodable { let tool = "scrub"; let input: String }
 
     func run(nav: NavStore) {
+        if input.isEmpty {
+            lastInput = ""
+            result = nil
+            return
+        }
         guard input != lastInput || result == nil else { return }
         lastInput = input
         do {
@@ -682,13 +735,18 @@ final class ScrubberStore: ObservableObject {
 
 @MainActor
 final class JwtStore: ObservableObject {
-    @Published var input: String = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfOGY5MmEiLCJlbWFpbCI6ImRldkBhY21lLmludGVybmFsIiwiaXNzIjoiaHR0cHM6Ly9hdXRoLmFjbWUuaW50ZXJuYWwiLCJleHAiOjE3MDAwMDAwMDAsInNjb3BlIjoicmVhZDpiaWxsaW5nIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    @Published var input: String = ""
     @Published var result: AuthResultDTO? = nil
     private var lastInput: String? = nil
 
     private struct AuthReq: Encodable { let tool = "auth"; let input: String }
 
     func run(nav: NavStore) {
+        if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastInput = ""
+            result = nil
+            return
+        }
         guard input != lastInput || result == nil else { return }
         lastInput = input
         do {
@@ -714,22 +772,18 @@ final class JwtStore: ObservableObject {
 @MainActor
 final class K8sStore: ObservableObject {
     @Published var mode: String = "decode"
-    @Published var input: String = """
-    apiVersion: v1
-    kind: Secret
-    metadata:
-      name: billing-db-creds
-    type: Opaque
-    data:
-      DATABASE_URL: cG9zdGdyZXM6Ly9hcHA6cEAzcyNkYkAxMC4wLjAuMjo1NDMyL2JpbGxpbmc=
-      WEBHOOK_SECRET: d2hzZWNfZGVtb185OTg4Nzc2Ng==
-    """
+    @Published var input: String = ""
     @Published var result: K8sResultDTO? = nil
     private var lastKey: String? = nil
 
     private struct K8sReq: Encodable { let tool = "k8s"; let action: String; let input: String }
 
     func run(nav: NavStore) {
+        if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastKey = nil
+            result = nil
+            return
+        }
         let key = mode + "\u{0}" + input
         guard key != lastKey || result == nil else { return }
         lastKey = key
@@ -772,21 +826,8 @@ final class K8sStore: ObservableObject {
 
 @MainActor
 final class JsonDiffStore: ObservableObject {
-    @Published var payloadA: String = """
-    {
-      "service": "billing",
-      "timeoutMs": 5000,
-      "ssl": { "mode": "require" }
-    }
-    """
-    @Published var payloadB: String = """
-    {
-      "ssl": { "mode": "verify-full" },
-      "service": "billing",
-      "timeoutMs": 8000,
-      "region": "us-east-1"
-    }
-    """
+    @Published var payloadA: String = ""
+    @Published var payloadB: String = ""
     @Published var diffResult: JsonDiffResultDTO? = nil
     private var lastKey: String? = nil
 
@@ -794,6 +835,12 @@ final class JsonDiffStore: ObservableObject {
     private struct DiffReq: Encodable { let tool = "json"; let action = "diff"; let a: String; let b: String }
 
     func runDiff(nav: NavStore) {
+        if payloadA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && payloadB.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastKey = nil
+            diffResult = nil
+            return
+        }
         let key = payloadA + "\u{0}" + payloadB
         guard key != lastKey || diffResult == nil else { return }
         lastKey = key

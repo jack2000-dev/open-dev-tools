@@ -93,9 +93,13 @@ struct ConnectionStringView: View {
                             set: { store.updateRawInput($0, nav: nav) }
                         ),
                         fontSize: 12,
-                        maskedDisplay: nav.maskSecrets ? (store.result?.outputs.redacted ?? "") : nil,
+                        maskedDisplay: (nav.maskSecrets && !trimmed.isEmpty && (store.result?.ok ?? false))
+                            ? (store.result?.outputs.redacted ?? "")
+                            : nil,
+                        isMaskEnabled: nav.maskSecrets,
                         language: .connstr(highlightBroken: true),
                         maskedLanguage: .connstr(highlightBroken: false),
+                        onMaskedEdit: { store.updateMaskedInlineInput($0, nav: nav) },
                         showBorder: false,
                         cornerRadius: 0
                     )
@@ -125,7 +129,7 @@ struct ConnectionStringView: View {
                         .frame(width: 6, height: 6)
 
                     if isEmpty {
-                        Text("Paste a connection string above or fill fields below")
+                        Text("Ready")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                     } else if diags.isEmpty {
@@ -263,7 +267,7 @@ struct ConnectionStringView: View {
                     let firstHost = store.hosts.first ?? HostPortDTO(host: "", port: "")
                     let showPort = store.scheme != "mongodb+srv" || !firstHost.port.isEmpty
                     HStack(spacing: 4) {
-                        TextField("localhost", text: Binding(
+                        TextField("host", text: Binding(
                             get: { store.hosts.first?.host ?? "" },
                             set: { val in
                                 if store.hosts.isEmpty {
@@ -325,7 +329,7 @@ struct ConnectionStringView: View {
 
                 formRow("Database") {
                     HStack(spacing: 4) {
-                        TextField(nav.selectedDialect.databasePlaceholder, text: Binding(
+                        TextField("database", text: Binding(
                             get: { store.database },
                             set: { val in
                                 store.database = val
@@ -350,7 +354,7 @@ struct ConnectionStringView: View {
 
                 formRow("Username") {
                     HStack(spacing: 4) {
-                        TextField("user", text: Binding(
+                        TextField("username", text: Binding(
                             get: { store.username },
                             set: { val in
                                 store.username = val

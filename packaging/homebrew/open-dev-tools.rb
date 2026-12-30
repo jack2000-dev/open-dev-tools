@@ -2,7 +2,7 @@
 cask "open-dev-tools" do
   arch arm: "arm64"
 
-  version "1.0.0"
+  version "1.0.1"
   # Replace with the .dmg SHA256 from dist/SHA256SUMS.txt after publishing the GitHub release
   sha256 :no_check
 
@@ -22,7 +22,9 @@ cask "open-dev-tools" do
   ]
 
   caveats <<~EOS
-    If macOS Gatekeeper blocks the unsigned open-source build on first launch, run:
-      xattr -dr com.apple.quarantine /Applications/OpenDevTools.app
+    Open Dev Tools is an unsigned open-source build (no paid Apple Developer ID).
+    If macOS Gatekeeper blocks it on first launch:
+      1. Open System Settings -> Privacy & Security -> Security -> click "Open Anyway"
+      2. Or run: xattr -dr com.apple.quarantine /Applications/OpenDevTools.app
   EOS
 end

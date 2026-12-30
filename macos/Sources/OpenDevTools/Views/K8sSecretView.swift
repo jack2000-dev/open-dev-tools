@@ -17,8 +17,9 @@ struct K8sSecretView: View {
 
                 Spacer()
 
-                if let count = store.result?.converted {
-                    if count == 0 && !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if !store.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let count = store.result?.converted {
+                    if count == 0 {
                         Text(store.mode == "decode" ? "No Secret data: keys found" : "No Secret stringData: keys found")
                             .font(.caption)
                             .foregroundStyle(.orange)
@@ -48,9 +49,10 @@ struct K8sSecretView: View {
                     CodeEditorCard(
                         text: $store.input,
                         fontSize: 12,
-                        maskedDisplay: nav.maskSecrets ? K8sStore.maskSecretYaml(store.input) : nil,
+                        maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? K8sStore.maskSecretYaml(store.input) : nil,
                         language: .yaml,
-                        maskedLanguage: .yaml
+                        maskedLanguage: .yaml,
+                        onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

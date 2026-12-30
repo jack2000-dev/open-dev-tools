@@ -43,7 +43,7 @@ struct ContentView: View {
                             get: { nav.selectedDialect },
                             set: {
                                 nav.showQuickSwitcher = false
-                                container.conn.loadPreset($0, nav: nav)
+                                container.conn.selectDialect($0, nav: nav)
                             }
                         )) {
                             ForEach(DatabaseDialect.allCases) { db in

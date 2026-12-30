@@ -36,9 +36,10 @@ struct JsonDiffView: View {
                         CodeEditorCard(
                             text: $store.payloadA,
                             fontSize: 12,
-                            maskedDisplay: nav.maskSecrets ? "•••••••••••• (Payload A masked)" : nil,
+                            maskedDisplay: (nav.maskSecrets && !store.payloadA.isEmpty) ? "•••••••••••• (Payload A masked)" : nil,
                             language: .json,
                             maskedLanguage: .masked,
+                            onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") },
                             trailingPadding: 30
                         )
                         .frame(minHeight: 180, maxHeight: .infinity)
@@ -65,9 +66,10 @@ struct JsonDiffView: View {
                         CodeEditorCard(
                             text: $store.payloadB,
                             fontSize: 12,
-                            maskedDisplay: nav.maskSecrets ? "•••••••••••• (Payload B masked)" : nil,
+                            maskedDisplay: (nav.maskSecrets && !store.payloadB.isEmpty) ? "•••••••••••• (Payload B masked)" : nil,
                             language: .json,
                             maskedLanguage: .masked,
+                            onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") },
                             trailingPadding: 30
                         )
                         .frame(minHeight: 180, maxHeight: .infinity)
@@ -95,7 +97,13 @@ struct JsonDiffView: View {
                 ZStack(alignment: .topTrailing) {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            if let d = store.diffResult, !d.ok {
+                            if store.diffResult == nil {
+                                Text("Ready")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                            } else if let d = store.diffResult, !d.ok {
                                 Text(d.error)
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(.red)

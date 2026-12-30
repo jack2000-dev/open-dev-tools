@@ -13,7 +13,7 @@ struct ScrubberView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if let count = store.result?.findings.count {
+                        if !store.input.isEmpty, let count = store.result?.findings.count {
                             Text("\(count) secret\(count == 1 ? "" : "s")")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(count > 0 ? .red : .green)
@@ -24,9 +24,10 @@ struct ScrubberView: View {
                     CodeEditorCard(
                         text: $store.input,
                         fontSize: 12,
-                        maskedDisplay: nav.maskSecrets ? (store.result?.scrubbed ?? "") : nil,
+                        maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? (store.result?.scrubbed ?? "") : nil,
                         language: .plain,
-                        maskedLanguage: .scrubber
+                        maskedLanguage: .scrubber,
+                        onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                     )
                     .frame(minHeight: 200, maxHeight: .infinity)
                 }
