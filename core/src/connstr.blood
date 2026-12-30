@@ -1,0 +1,1695 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct HostPort {
+    pub host: str,
+    pub port: str,
+}
+
+@derive(std.Json)
+pub struct ParamItem {
+    pub enabled: bool,
+    pub key: str,
+    pub value: str,
+}
+
+@derive(std.Json)
+pub struct DiagnosticItem {
+    pub sev: str,
+    pub code: str,
+    pub msg: str,
+}
+
+@derive(std.Json)
+priv struct ConnJsonExport {
+    dialect: str,
+    scheme: str,
+    username: str,
+    password: str,
+    hosts: Vec<HostPort>,
+    database: str,
+    params: Vec<ParamItem>,
+}
+
+@derive(std.Json)
+pub struct ConnStrOutputs {
+    pub uri: str,
+    pub env: str,
+    pub cli: str,
+    pub redacted: str,
+    pub libpq: str,
+    pub jdbc: str,
+    pub prisma: str,
+    pub sqlalchemy: str,
+    pub json: str,
+}
+
+@derive(std.Json)
+pub struct ConnStrResult {
+    pub ok: bool,
+    pub dialect: str,
+    pub scheme: str,
+    pub is_ado_net: bool,
+    pub username: str,
+    pub password: str,
+    pub password_encoded: str,
+    pub has_colon: bool,
+    pub hosts: Vec<HostPort>,
+    pub database: str,
+    pub params: Vec<ParamItem>,
+    pub diagnostics: Vec<DiagnosticItem>,
+    pub outputs: ConnStrOutputs,
+    pub outputs_redacted: ConnStrOutputs,
+}
+
+priv fn hex_upper(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return Option.Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return Option.Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return Option.Some(b - 87u8) }
+    Option.None
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) ||
+    (b >= 97u8 && b <= 122u8) ||
+    (b >= 48u8 && b <= 57u8) ||
+    b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8
+}
+
+pub fn encode_rfc3986(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if is_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_upper(b / 16u8))
+            out.push_byte(hex_upper(b % 16u8))
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+priv fn encode_path_preserve_slash(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if is_unreserved(b) || b == 47u8 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex_upper(b / 16u8))
+            out.push_byte(hex_upper(b % 16u8))
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn decode_percent_safe(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 37u8 && i + 2u64 < n {
+            let hi = hex_val(s.byte(i + 1u64))
+            let lo = hex_val(s.byte(i + 2u64))
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => {
+                    out.push_byte(h * 16u8 + l)
+                    i = i + 3u64
+                }
+                _ => {
+                    out.push_byte(b)
+                    i = i + 1u64
+                }
+            }
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+pub fn slice_bytes_str(s: str, start: u64, end_idx: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let a = if start > s.len() { s.len() } else { start }
+    let b = if end_idx > s.len() { s.len() } else { end_idx }
+    if a < b {
+        for i in a..b {
+            out.push_byte(s.byte(i))
+        }
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn is_valid_port_str(s: str) -> bool {
+    if !is_ascii_digits(s) || s.len() > 5u64 { return false }
+    let val: u64 = 0u64
+    for i in 0u64..s.len() {
+        val = val * 10u64 + (s.byte(i) - 48u8).to_u64()
+    }
+    val >= 1u64 && val <= 65535u64
+}
+
+priv fn is_valid_host_chars(h: str) -> bool {
+    if h.is_empty() { return false }
+    if h.starts_with("[") && h.ends_with("]") && h.len() >= 3u64 {
+        for i in 1u64..(h.len() - 1u64) {
+            let b = h.byte(i)
+            let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) ||
+                     (b >= 97u8 && b <= 102u8) || b == 58u8 || b == 46u8
+            if !ok { return false }
+        }
+        return true
+    }
+    for i in 0u64..h.len() {
+        let b = h.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+                 (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn has_invalid_percent(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        if s.byte(i) == 37u8 {
+            if i + 2u64 >= n { return true }
+            if hex_val(s.byte(i + 1u64)).is_none() || hex_val(s.byte(i + 2u64)).is_none() { return true }
+            i = i + 3u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    false
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { return true }
+    }
+    false
+}
+
+priv fn is_local_host(host: str) -> bool {
+    let h = ascii_lower(host.trim())
+    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" {
+        return true
+    }
+    h.ends_with(".local")
+}
+
+priv fn is_known_scheme(scheme: str) -> bool {
+    let base = match (try { Option.Some(scheme.find("+")?) } catch { _ => Option<u64>.None }) {
+        .Some(idx) => if scheme == "mongodb+srv" { scheme.clone() } else { slice_bytes_str(scheme, 0u64, idx) },
+        .None => scheme.clone(),
+    }
+    base == "postgres" || base == "postgresql" ||
+    base == "mongodb" || base == "mongodb+srv" ||
+    base == "redis" || base == "rediss" ||
+    base == "mysql" || base == "mariadb" ||
+    base == "adonet" || base == "mssql" || base == "sqlserver"
+}
+
+priv fn dialect_from_scheme(scheme: str) -> str {
+    let base = match (try { Option.Some(scheme.find("+")?) } catch { _ => Option<u64>.None }) {
+        .Some(idx) => if scheme == "mongodb+srv" { scheme.clone() } else { slice_bytes_str(scheme, 0u64, idx) },
+        .None => scheme.clone(),
+    }
+    if base == "postgres" || base == "postgresql" { return "postgres" }
+    if base == "mongodb" || base == "mongodb+srv" { return "mongo" }
+    if base == "redis" || base == "rediss" { return "redis" }
+    if base == "mysql" || base == "mariadb" { return "mysql" }
+    if base == "adonet" || base == "mssql" || base == "sqlserver" { return "mssql" }
+    "postgres"
+}
+
+priv fn default_port_for(scheme: str) -> str {
+    let d = dialect_from_scheme(scheme)
+    if d == "postgres" { return "5432" }
+    if d == "mongo" { return "27017" }
+    if d == "redis" { return "6379" }
+    if d == "mysql" { return "3306" }
+    if d == "mssql" { return "1433" }
+    ""
+}
+
+pub fn is_sensitive_param(k: str) -> bool {
+    let kl = ascii_lower(k.trim())
+    kl == "password" || kl == "pwd" || kl == "pass" || kl == "secret" ||
+    kl == "token" || kl == "access_token" || kl == "refresh_token" ||
+    kl == "id_token" || kl == "apikey" || kl == "api_key" ||
+    kl == "sig" || kl == "signature" || kl == "x-amz-signature" ||
+    kl == "auth" || kl == "authtoken" || kl == "client_secret" || kl == "code" ||
+    kl == "sslpassword" || kl == "sslkey" || kl == "tlscertificatekeyfilepassword" ||
+    kl == "aws_session_token" || kl == "sas" || kl == "sharedaccesskey" ||
+    kl == "passphrase" || kl == "private_key" || kl == "credential"
+}
+
+priv fn looks_like_host_segment(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() { return false }
+    let head_end = t.len()
+    for i in 0u64..t.len() {
+        let b = t.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            head_end = i
+            break
+        }
+    }
+    let head = slice_bytes_str(t, 0u64, head_end)
+    if head.is_empty() { return false }
+    let parts = head.split(",")
+    for part in parts {
+        let p = part.trim()
+        if p.is_empty() { return false }
+        if p.starts_with("[") {
+            let close_opt: Option<u64> = try { Option.Some(p.find("]")?) } catch { _ => Option.None }
+            let .Some(ci) = close_opt else { return false }
+            if ci + 1u64 < p.len() {
+                if p.byte(ci + 1u64) != 58u8 { return false }
+                let port_s = slice_bytes_str(p, ci + 2u64, p.len())
+                if !is_ascii_digits(port_s) { return false }
+            }
+        } else {
+            let colon_idx = p.len()
+            for j in 0u64..p.len() {
+                if p.byte(j) == 58u8 { colon_idx = j }
+            }
+            let host_only = if colon_idx < p.len() {
+                let port_s = slice_bytes_str(p, colon_idx + 1u64, p.len())
+                if !is_ascii_digits(port_s) { return false }
+                slice_bytes_str(p, 0u64, colon_idx)
+            } else {
+                p.clone()
+            }
+            if !is_valid_host_chars(host_only) { return false }
+        }
+    }
+    true
+}
+
+priv fn shell_single_quote(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(39u8)
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch == 39u8 { b.push_str("'\\''") } else { b.push_byte(ch) }
+    }
+    b.push_byte(39u8)
+    try { b.to_str()? } catch { _ => "" }
+}
+
+priv fn env_double_quote(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(34u8)
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch == 92u8 { b.push_str("\\\\") }
+        else if ch == 34u8 { b.push_str("\\\"") }
+        else { b.push_byte(ch) }
+    }
+    b.push_byte(34u8)
+    try { b.to_str()? } catch { _ => "" }
+}
+
+priv fn strip_brackets(h: str) -> str {
+    if h.starts_with("[") && h.ends_with("]") && h.len() >= 2u64 {
+        return slice_bytes_str(h, 1u64, h.len() - 1u64)
+    }
+    h.clone()
+}
+
+priv fn libpq_quote_if_needed(v: str) -> str {
+    if has_whitespace(v) || v.contains("'") || v.contains("\\") {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(39u8)
+        b.push_str(v.replace("\\", "\\\\").replace("'", "\\'"))
+        b.push_byte(39u8)
+        return try { b.to_str()? } catch { _ => v.clone() }
+    }
+    v.clone()
+}
+
+priv fn adonet_quote_if_needed(v: str) -> str {
+    let needs_quote = v.contains(";") || v.contains("\"") || v.contains("'") || v != v.trim()
+    if needs_quote {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(34u8)
+        b.push_str(v.replace("\"", "\"\""))
+        b.push_byte(34u8)
+        return try { b.to_str()? } catch { _ => v.clone() }
+    }
+    v.clone()
+}
+
+priv fn filter_params_excluding(params: Vec<ParamItem>, exclude_lower: str) -> Vec<ParamItem> {
+    let out = Vec.new<ParamItem>()
+    for item in params {
+        if item.enabled && !item.key.trim().is_empty() && ascii_lower(item.key.trim()) != exclude_lower {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+priv fn build_canonical(
+    scheme: str,
+    username: str,
+    password: str,
+    has_colon: bool,
+    hosts: Vec<HostPort>,
+    database: str,
+    params: Vec<ParamItem>,
+    redact: bool,
+) -> str {
+    if scheme == "adonet" {
+        let out = std.bytes.Bytes.new()
+        let h0 = if hosts.len() > 0u64 { hosts[0u64].host.trim() } else { "" }
+        let p0 = if hosts.len() > 0u64 { hosts[0u64].port.trim() } else { "" }
+        if !h0.is_empty() {
+            out.push_str("Server=")
+            let srv = if !p0.is_empty() {
+                let sb = std.bytes.Bytes.new()
+                sb.push_str(h0)
+                sb.push_byte(44u8)
+                sb.push_str(p0)
+                try { sb.to_str()? } catch { _ => h0.clone() }
+            } else {
+                h0.clone()
+            }
+            out.push_str(adonet_quote_if_needed(srv))
+            out.push_byte(59u8)
+        }
+        if !database.is_empty() {
+            out.push_str("Database=")
+            out.push_str(adonet_quote_if_needed(database))
+            out.push_byte(59u8)
+        }
+        if !username.is_empty() {
+            out.push_str("User Id=")
+            out.push_str(adonet_quote_if_needed(username))
+            out.push_byte(59u8)
+        }
+        if !password.is_empty() || has_colon {
+            out.push_str("Password=")
+            if redact && !password.is_empty() {
+                out.push_str("__ODT_SEC_1__")
+            } else {
+                out.push_str(adonet_quote_if_needed(password))
+            }
+            out.push_byte(59u8)
+        }
+        for item in params {
+            if item.enabled && !item.key.trim().is_empty() {
+                out.push_str(item.key)
+                out.push_byte(61u8)
+                if redact && is_sensitive_param(item.key) {
+                    out.push_str("__ODT_SEC__")
+                } else {
+                    out.push_str(adonet_quote_if_needed(item.value))
+                }
+                out.push_byte(59u8)
+            }
+        }
+        return try { out.to_str()? } catch { _ => "" }
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str(scheme)
+    out.push_str("://")
+
+    if !username.is_empty() || !password.is_empty() || has_colon {
+        if !username.is_empty() {
+            out.push_str(encode_rfc3986(username))
+        }
+        if has_colon || !password.is_empty() {
+            out.push_byte(58u8)
+            if redact && !password.is_empty() {
+                out.push_str("__ODT_SEC_1__")
+            } else if !password.is_empty() {
+                out.push_str(encode_rfc3986(password))
+            }
+        }
+        out.push_byte(64u8)
+    }
+
+    let first_host = true
+    for h in hosts {
+        let hn = h.host.trim()
+        let pn = h.port.trim()
+        if !hn.is_empty() {
+            if !first_host { out.push_byte(44u8) }
+            first_host = false
+            if hn.contains(":") && !hn.starts_with("[") {
+                out.push_byte(91u8)
+                out.push_str(hn)
+                out.push_byte(93u8)
+            } else {
+                out.push_str(hn)
+            }
+            if !pn.is_empty() && scheme != "mongodb+srv" {
+                out.push_byte(58u8)
+                out.push_str(pn)
+            }
+        }
+    }
+
+    if !database.is_empty() {
+        out.push_byte(47u8)
+        let db_clean = if database.starts_with("/") { slice_bytes_str(database, 1u64, database.len()) } else { database.clone() }
+        out.push_str(encode_path_preserve_slash(db_clean))
+    }
+
+    let first_q = true
+    for item in params {
+        if item.enabled && !item.key.trim().is_empty() {
+            out.push_byte(if first_q { 63u8 } else { 38u8 })
+            first_q = false
+            out.push_str(encode_rfc3986(item.key.trim()))
+            if !item.value.is_empty() {
+                out.push_byte(61u8)
+                if redact && is_sensitive_param(item.key) {
+                    out.push_str("__ODT_SEC__")
+                } else {
+                    out.push_str(encode_rfc3986(item.value))
+                }
+            }
+        }
+    }
+
+    try { out.to_str()? } catch { _ => "" }
+}
+
+priv fn build_outputs(
+    dialect: str,
+    scheme: str,
+    username: str,
+    password: str,
+    has_colon: bool,
+    hosts: Vec<HostPort>,
+    database: str,
+    params: Vec<ParamItem>,
+    redact_all: bool,
+) -> ConnStrOutputs {
+    let uri = build_canonical(scheme, username, password, has_colon, hosts, database, params, redact_all)
+    let redacted = build_canonical(scheme, username, password, has_colon, hosts, database, params, true)
+    let pw_eff = if redact_all && !password.is_empty() { "__ODT_SEC_1__" } else { password.clone() }
+
+    // .env export (double-quoted for dotenv & Docker compatibility)
+    let env_key = if dialect == "redis" { "REDIS_URL" }
+        else if dialect == "mongo" { "MONGODB_URI" }
+        else { "DATABASE_URL" }
+    let env_b = std.bytes.Bytes.new()
+    env_b.push_str(env_key)
+    env_b.push_byte(61u8)
+    env_b.push_str(env_double_quote(uri))
+    let env_s = try { env_b.to_str()? } catch { _ => "" }
+
+    let h0 = if hosts.len() > 0u64 { hosts[0u64].host.trim() } else { "" }
+    let p0 = if hosts.len() > 0u64 { hosts[0u64].port.trim() } else { "" }
+
+    // CLI export
+    let cli_b = std.bytes.Bytes.new()
+    if dialect == "postgres" {
+        let psql_params = filter_params_excluding(params, "pgbouncer")
+        let psql_uri = build_canonical(scheme, username, password, has_colon, hosts, database, psql_params, redact_all)
+        cli_b.push_str("psql ")
+        cli_b.push_str(shell_single_quote(psql_uri))
+    } else if dialect == "mongo" {
+        cli_b.push_str("mongosh ")
+        cli_b.push_str(shell_single_quote(uri))
+    } else if dialect == "redis" {
+        cli_b.push_str("redis-cli -u ")
+        cli_b.push_str(shell_single_quote(uri))
+    } else if dialect == "mysql" {
+        if scheme == "mariadb" {
+            cli_b.push_str("mariadb -h ")
+            cli_b.push_str(shell_single_quote(if h0.is_empty() { "localhost" } else { h0 }))
+            if !p0.is_empty() { cli_b.push_str(" -P "); cli_b.push_str(shell_single_quote(p0)) }
+            if !username.is_empty() { cli_b.push_str(" -u "); cli_b.push_str(shell_single_quote(username)) }
+            if !password.is_empty() { cli_b.push_str(" -p") }
+            if !database.is_empty() { cli_b.push_byte(32u8); cli_b.push_str(shell_single_quote(database)) }
+        } else {
+            let msh_params = filter_params_excluding(params, "charset")
+            let msh_uri = build_canonical(scheme, username, password, has_colon, hosts, database, msh_params, redact_all)
+            cli_b.push_str("mysqlsh ")
+            cli_b.push_str(shell_single_quote(msh_uri))
+        }
+    } else {
+        let srv_arg = if !p0.is_empty() {
+            let sb = std.bytes.Bytes.new()
+            sb.push_str(if h0.is_empty() { "localhost" } else { h0 })
+            sb.push_byte(44u8)
+            sb.push_str(p0)
+            try { sb.to_str()? } catch { _ => h0.clone() }
+        } else {
+            if h0.is_empty() { "localhost" } else { h0.clone() }
+        }
+        let trusted = false
+        let enc_on = false
+        let trust_cert = false
+        for item in params {
+            if item.enabled {
+                let kl = ascii_lower(item.key.trim())
+                let vl = ascii_lower(item.value.trim())
+                if (kl == "trusted_connection" || kl == "integrated security") && (vl == "true" || vl == "yes" || vl == "sspi") {
+                    trusted = true
+                }
+                if kl == "encrypt" && (vl == "true" || vl == "yes" || vl == "mandatory") {
+                    enc_on = true
+                }
+                if kl == "trustservercertificate" && (vl == "true" || vl == "yes") {
+                    trust_cert = true
+                }
+            }
+        }
+        cli_b.push_str("sqlcmd -S ")
+        cli_b.push_str(shell_single_quote(srv_arg))
+        cli_b.push_str(" -d ")
+        cli_b.push_str(shell_single_quote(if database.is_empty() { "master" } else { database }))
+        if trusted {
+            cli_b.push_str(" -E")
+        } else {
+            cli_b.push_str(" -U ")
+            cli_b.push_str(shell_single_quote(if username.is_empty() { "sa" } else { username }))
+        }
+        if enc_on { cli_b.push_str(" -N") }
+        if trust_cert { cli_b.push_str(" -C") }
+    }
+    let cli_s = try { cli_b.to_str()? } catch { _ => "" }
+
+    // libpq key=value (PostgreSQL only)
+    let libpq_s = if dialect == "postgres" {
+        let lp = std.bytes.Bytes.new()
+        let first_lp = true
+        if hosts.len() > 0u64 {
+            let host_csv = std.bytes.Bytes.new()
+            let port_csv = std.bytes.Bytes.new()
+            let any_port = false
+            for idx in 0u64..hosts.len() {
+                if !hosts[idx].port.trim().is_empty() { any_port = true }
+            }
+            for idx in 0u64..hosts.len() {
+                if idx > 0u64 { host_csv.push_byte(44u8); port_csv.push_byte(44u8) }
+                host_csv.push_str(strip_brackets(hosts[idx].host.trim()))
+                let p_item = hosts[idx].port.trim()
+                if any_port {
+                    port_csv.push_str(if p_item.is_empty() { "5432" } else { p_item })
+                }
+            }
+            let host_s = try { host_csv.to_str()? } catch { _ => strip_brackets(h0) }
+            let port_s = try { port_csv.to_str()? } catch { _ => p0.clone() }
+            if !host_s.is_empty() {
+                lp.push_str("host=")
+                lp.push_str(libpq_quote_if_needed(host_s))
+                first_lp = false
+            }
+            if any_port {
+                if !first_lp { lp.push_byte(32u8) }
+                lp.push_str("port=")
+                lp.push_str(port_s)
+                first_lp = false
+            }
+        }
+        if !database.is_empty() {
+            if !first_lp { lp.push_byte(32u8) }
+            lp.push_str("dbname=")
+            lp.push_str(libpq_quote_if_needed(database))
+            first_lp = false
+        }
+        if !username.is_empty() {
+            if !first_lp { lp.push_byte(32u8) }
+            lp.push_str("user='")
+            lp.push_str(username.replace("\\", "\\\\").replace("'", "\\'"))
+            lp.push_byte(39u8)
+            first_lp = false
+        }
+        if !pw_eff.is_empty() {
+            if !first_lp { lp.push_byte(32u8) }
+            lp.push_str("password='")
+            lp.push_str(pw_eff.replace("\\", "\\\\").replace("'", "\\'"))
+            lp.push_byte(39u8)
+            first_lp = false
+        }
+        let lp_params = filter_params_excluding(params, "pgbouncer")
+        for item in lp_params {
+            if !first_lp { lp.push_byte(32u8) }
+            lp.push_str(item.key)
+            lp.push_byte(61u8)
+            let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { item.value.clone() }
+            lp.push_str(libpq_quote_if_needed(pv))
+            first_lp = false
+        }
+        try { lp.to_str()? } catch { _ => "" }
+    } else {
+        ""
+    }
+
+    // JDBC (SQL dialects only: postgres, mysql/mariadb, mssql)
+    let jdbc_s = if dialect == "mssql" {
+        let jb = std.bytes.Bytes.new()
+        jb.push_str("jdbc:sqlserver://")
+        jb.push_str(if h0.is_empty() { "localhost" } else { h0 })
+        if !p0.is_empty() { jb.push_byte(58u8); jb.push_str(p0) }
+        if !database.is_empty() { jb.push_str(";databaseName="); jb.push_str(database) }
+        if !username.is_empty() { jb.push_str(";user="); jb.push_str(username) }
+        if !pw_eff.is_empty() {
+            jb.push_str(";password={")
+            jb.push_str(pw_eff.replace("}", "}}"))
+            jb.push_str("}")
+        }
+        for item in params {
+            if item.enabled && !item.key.trim().is_empty() {
+                jb.push_byte(59u8)
+                jb.push_str(item.key.trim())
+                jb.push_byte(61u8)
+                let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { item.value.clone() }
+                jb.push_str(pv)
+            }
+        }
+        jb.push_byte(59u8)
+        try { jb.to_str()? } catch { _ => "" }
+    } else if dialect == "postgres" || dialect == "mysql" {
+        let jb = std.bytes.Bytes.new()
+        let vendor = if dialect == "postgres" {
+            "postgresql"
+        } else if scheme == "mariadb" {
+            "mariadb"
+        } else {
+            "mysql"
+        }
+        jb.push_str("jdbc:")
+        jb.push_str(vendor)
+        jb.push_str("://")
+        for idx in 0u64..hosts.len() {
+            if idx > 0u64 { jb.push_byte(44u8) }
+            jb.push_str(hosts[idx].host.trim())
+            if !hosts[idx].port.trim().is_empty() { jb.push_byte(58u8); jb.push_str(hosts[idx].port.trim()) }
+        }
+        jb.push_byte(47u8)
+        jb.push_str(encode_path_preserve_slash(database))
+        let first_jq = true
+        if !username.is_empty() {
+            jb.push_byte(if first_jq { 63u8 } else { 38u8 })
+            first_jq = false
+            jb.push_str("user=")
+            jb.push_str(encode_rfc3986(username))
+        }
+        if !pw_eff.is_empty() {
+            jb.push_byte(if first_jq { 63u8 } else { 38u8 })
+            first_jq = false
+            jb.push_str("password=")
+            jb.push_str(if redact_all { "__ODT_SEC_1__" } else { encode_rfc3986(pw_eff) })
+        }
+        for item in params {
+            if item.enabled && !item.key.trim().is_empty() {
+                jb.push_byte(if first_jq { 63u8 } else { 38u8 })
+                first_jq = false
+                jb.push_str(encode_rfc3986(item.key.trim()))
+                if !item.value.is_empty() {
+                    jb.push_byte(61u8)
+                    let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { encode_rfc3986(item.value) }
+                    jb.push_str(pv)
+                }
+            }
+        }
+        try { jb.to_str()? } catch { _ => "" }
+    } else {
+        ""
+    }
+
+    // Prisma (valid multi-line PSL without semicolons; unsupported on Redis)
+    let prisma_s = if dialect == "redis" {
+        ""
+    } else {
+        let prov = if dialect == "postgres" { "postgresql" }
+            else if dialect == "mongo" { "mongodb" }
+            else if dialect == "mssql" { "sqlserver" }
+            else { "mysql" }
+        let prisma_url = if dialect == "mssql" {
+            let su = std.bytes.Bytes.new()
+            su.push_str("sqlserver://")
+            su.push_str(if h0.is_empty() { "localhost" } else { h0 })
+            if !p0.is_empty() { su.push_byte(58u8); su.push_str(p0) }
+            if !database.is_empty() { su.push_str(";database="); su.push_str(database) }
+            if !username.is_empty() { su.push_str(";user="); su.push_str(username) }
+            if !pw_eff.is_empty() {
+                su.push_str(";password=")
+                su.push_str(if pw_eff.contains(";") || pw_eff.contains("}") {
+                    let qb = std.bytes.Bytes.new()
+                    qb.push_byte(123u8)
+                    qb.push_str(pw_eff.replace("}", "}}"))
+                    qb.push_byte(125u8)
+                    try { qb.to_str()? } catch { _ => pw_eff.clone() }
+                } else {
+                    pw_eff.clone()
+                })
+            }
+            for item in params {
+                if item.enabled && !item.key.trim().is_empty() {
+                    su.push_byte(59u8)
+                    su.push_str(ascii_lower(item.key.trim()))
+                    su.push_byte(61u8)
+                    let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { item.value.clone() }
+                    su.push_str(pv)
+                }
+            }
+            try { su.to_str()? } catch { _ => uri.clone() }
+        } else if scheme == "mariadb" {
+            build_canonical("mysql", username, password, has_colon, hosts, database, params, redact_all)
+        } else {
+            uri.clone()
+        }
+        let pr = std.bytes.Bytes.new()
+        pr.push_str("datasource db {\n  provider = \"")
+        pr.push_str(prov)
+        pr.push_str("\"\n  url      = \"")
+        pr.push_str(prisma_url.replace("\\", "\\\\").replace("\"", "\\\""))
+        pr.push_str("\"\n}")
+        try { pr.to_str()? } catch { _ => "" }
+    }
+
+    // SQLAlchemy (SQL dialects only: postgres, mysql/mariadb, mssql)
+    let sqlalchemy_s = if dialect == "mssql" {
+        let sa_b = std.bytes.Bytes.new()
+        sa_b.push_str("mssql+pyodbc://")
+        if !username.is_empty() || !pw_eff.is_empty() {
+            if !username.is_empty() { sa_b.push_str(encode_rfc3986(username)) }
+            if !pw_eff.is_empty() {
+                sa_b.push_byte(58u8)
+                sa_b.push_str(if redact_all { "__ODT_SEC_1__" } else { encode_rfc3986(pw_eff) })
+            }
+            sa_b.push_byte(64u8)
+        }
+        sa_b.push_str(encode_rfc3986(if h0.is_empty() { "localhost" } else { h0 }))
+        if !p0.is_empty() { sa_b.push_byte(58u8); sa_b.push_str(p0) }
+        sa_b.push_byte(47u8)
+        sa_b.push_str(encode_path_preserve_slash(database))
+        sa_b.push_str("?driver=ODBC+Driver+18+for+SQL+Server")
+        for item in params {
+            if item.enabled && !item.key.trim().is_empty() {
+                sa_b.push_byte(38u8)
+                sa_b.push_str(encode_rfc3986(item.key.trim()))
+                sa_b.push_byte(61u8)
+                let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { encode_rfc3986(item.value) }
+                sa_b.push_str(pv)
+            }
+        }
+        try { sa_b.to_str()? } catch { _ => "" }
+    } else if dialect == "postgres" {
+        let sa_params = filter_params_excluding(params, "pgbouncer")
+        if hosts.len() > 1u64 {
+            let sa_b = std.bytes.Bytes.new()
+            sa_b.push_str("postgresql+psycopg://")
+            if !username.is_empty() || !pw_eff.is_empty() {
+                if !username.is_empty() { sa_b.push_str(encode_rfc3986(username)) }
+                if !pw_eff.is_empty() {
+                    sa_b.push_byte(58u8)
+                    sa_b.push_str(if redact_all { "__ODT_SEC_1__" } else { encode_rfc3986(pw_eff) })
+                }
+                sa_b.push_byte(64u8)
+            }
+            sa_b.push_byte(47u8)
+            sa_b.push_str(encode_path_preserve_slash(database))
+            let first_sq = true
+            for h in hosts {
+                let hn = h.host.trim()
+                if !hn.is_empty() {
+                    sa_b.push_byte(if first_sq { 63u8 } else { 38u8 })
+                    first_sq = false
+                    sa_b.push_str("host=")
+                    sa_b.push_str(encode_rfc3986(strip_brackets(hn)))
+                    if !h.port.trim().is_empty() {
+                        sa_b.push_str("&port=")
+                        sa_b.push_str(h.port.trim())
+                    }
+                }
+            }
+            for item in sa_params {
+                sa_b.push_byte(if first_sq { 63u8 } else { 38u8 })
+                first_sq = false
+                sa_b.push_str(encode_rfc3986(item.key.trim()))
+                if !item.value.is_empty() {
+                    sa_b.push_byte(61u8)
+                    let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { encode_rfc3986(item.value) }
+                    sa_b.push_str(pv)
+                }
+            }
+            try { sa_b.to_str()? } catch { _ => "" }
+        } else {
+            build_canonical("postgresql+psycopg", username, password, has_colon, hosts, database, sa_params, redact_all)
+        }
+    } else if dialect == "mysql" {
+        let sa_params = filter_params_excluding(params, "ssl-mode")
+        build_canonical("mysql+pymysql", username, password, has_colon, hosts, database, sa_params, redact_all)
+    } else {
+        ""
+    }
+
+    let out_params = Vec.new<ParamItem>()
+    for item in params {
+        let pv = if redact_all && is_sensitive_param(item.key) { "__ODT_SEC__" } else { item.value.clone() }
+        out_params.push(ParamItem { enabled: item.enabled, key: item.key.clone(), value: pv })
+    }
+    let json_s = std.json.encode(ConnJsonExport {
+        dialect: dialect.clone(),
+        scheme: scheme.clone(),
+        username: username.clone(),
+        password: pw_eff,
+        hosts: hosts.clone(),
+        database: database.clone(),
+        params: out_params,
+    })
+
+    ConnStrOutputs {
+        uri,
+        env: env_s,
+        cli: cli_s,
+        redacted,
+        libpq: libpq_s,
+        jdbc: jdbc_s,
+        prisma: prisma_s,
+        sqlalchemy: sqlalchemy_s,
+        json: json_s,
+    }
+}
+
+priv fn split_adonet_tokens(input: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let quote_char: u8 = 0u8
+    let after_eq = false
+    let n = input.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = input.byte(i)
+        if b == 61u8 && quote_char == 0u8 {
+            after_eq = true
+            cur.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b == 34u8 || b == 39u8 {
+            if quote_char == b {
+                if i + 1u64 < n && input.byte(i + 1u64) == b {
+                    cur.push_byte(b)
+                    cur.push_byte(b)
+                    i = i + 2u64
+                    continue
+                }
+                quote_char = 0u8
+            } else if quote_char == 0u8 && after_eq {
+                quote_char = b
+                after_eq = false
+            }
+            cur.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if b != 32u8 && b != 9u8 {
+            after_eq = false
+        }
+        if b == 59u8 && quote_char == 0u8 {
+            let s = try { cur.to_str()? } catch { _ => "" }
+            if !s.trim().is_empty() { out.push(move s) }
+            cur.clear()
+            after_eq = false
+            i = i + 1u64
+            continue
+        }
+        cur.push_byte(b)
+        i = i + 1u64
+    }
+    let tail = try { cur.to_str()? } catch { _ => "" }
+    if !tail.trim().is_empty() { out.push(move tail) }
+    out
+}
+
+priv fn unquote_adonet_val(v: str) -> (str, bool) {
+    if v.len() >= 2u64 {
+        let first = v.byte(0u64)
+        let last = v.byte(v.len() - 1u64)
+        if first == 34u8 && last == 34u8 {
+            return (slice_bytes_str(v, 1u64, v.len() - 1u64).replace("\"\"", "\""), true)
+        }
+        if first == 39u8 && last == 39u8 {
+            return (slice_bytes_str(v, 1u64, v.len() - 1u64).replace("''", "'"), true)
+        }
+    }
+    (v.clone(), false)
+}
+
+priv fn parse_adonet(raw_input: str, move diagnostics: Vec<DiagnosticItem>) -> ConnStrResult {
+    let input = raw_input.trim()
+    while input.ends_with(";") {
+        input = slice_bytes_str(input, 0u64, input.len() - 1u64).trim()
+    }
+
+    let server = ""
+    let port = ""
+    let database = ""
+    let username = ""
+    let password = ""
+    let has_password_key = false
+    let params = Vec.new<ParamItem>()
+
+    let tokens = split_adonet_tokens(input)
+    let pw_was_quoted = false
+    let pw_unquoted_semi = false
+    let idx: u64 = 0u64
+
+    while idx < tokens.len() {
+        let t = tokens[idx].trim()
+        if t.is_empty() { idx = idx + 1u64; continue }
+        let eq_opt: Option<u64> = try { Option.Some(t.find("=")?) } catch { _ => Option.None }
+        let .Some(eq) = eq_opt else { idx = idx + 1u64; continue }
+        let k = slice_bytes_str(t, 0u64, eq).trim()
+        let v = slice_bytes_str(t, eq + 1u64, t.len()).trim()
+        let kl = ascii_lower(k)
+
+        if kl == "server" || kl == "data source" {
+            let (sv_raw, _) = unquote_adonet_val(v)
+            let sv = sv_raw.trim()
+            // Strip optional ADO.NET protocol prefix (tcp:, np:, lpc:)
+            let sv_low = ascii_lower(sv)
+            if sv_low.starts_with("tcp:") {
+                sv = slice_bytes_str(sv, 4u64, sv.len()).trim()
+            }
+            let comma_opt: Option<u64> = try { Option.Some(sv.find(",")?) } catch { _ => Option.None }
+            match comma_opt {
+                .Some(ci) => {
+                    server = slice_bytes_str(sv, 0u64, ci).trim()
+                    port = slice_bytes_str(sv, ci + 1u64, sv.len()).trim()
+                    if !port.is_empty() && !is_valid_port_str(port) {
+                        diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_port", msg: "Invalid port (must be 1-65535)" })
+                    }
+                }
+                .None => { server = sv }
+            }
+        } else if kl == "database" || kl == "initial catalog" {
+            let (dv, _) = unquote_adonet_val(v)
+            database = dv
+        } else if kl == "user id" || kl == "uid" {
+            let (uv, _) = unquote_adonet_val(v)
+            username = uv
+        } else if kl == "password" || kl == "pwd" {
+            has_password_key = true
+            let (pv, was_q) = unquote_adonet_val(v)
+            if was_q {
+                pw_was_quoted = true
+                password = pv
+            } else {
+                let pb = std.bytes.Bytes.new()
+                pb.push_str(v)
+                while idx + 1u64 < tokens.len() {
+                    let next_t = tokens[idx + 1u64].trim()
+                    let next_eq: Option<u64> = try { Option.Some(next_t.find("=")?) } catch { _ => Option.None }
+                    let is_kv = match next_eq {
+                        .Some(neq) => {
+                            let nk = slice_bytes_str(next_t, 0u64, neq).trim()
+                            let ok_k = !nk.is_empty()
+                            for c_i in 0u64..nk.len() {
+                                let ch = nk.byte(c_i)
+                                if !((ch >= 65u8 && ch <= 90u8) || (ch >= 97u8 && ch <= 122u8) || ch == 32u8 || ch == 95u8) {
+                                    ok_k = false
+                                }
+                            }
+                            ok_k
+                        }
+                        .None => false,
+                    }
+                    if is_kv { break }
+                    pb.push_byte(59u8)
+                    pb.push_str(next_t)
+                    pw_unquoted_semi = true
+                    idx = idx + 1u64
+                }
+                password = try { pb.to_str()? } catch { _ => v }
+            }
+        } else {
+            let (pv, _) = unquote_adonet_val(v)
+            params.push(ParamItem { enabled: true, key: k, value: pv })
+        }
+        idx = idx + 1u64
+    }
+
+    if pw_unquoted_semi {
+        diagnostics.push(DiagnosticItem {
+            sev: "err",
+            code: "ado_semicolon",
+            msg: "Unquoted \";\" in ADO.NET Password (wrap in double quotes)",
+        })
+    } else if (password.contains("\"") || password.contains(";")) && !pw_was_quoted {
+        diagnostics.push(DiagnosticItem {
+            sev: "err",
+            code: "ado_quote",
+            msg: "Special characters in ADO.NET Password require double-quote wrapping",
+        })
+    }
+
+    let enc_false = false
+    for item in params {
+        if ascii_lower(item.key) == "encrypt" && ascii_lower(item.value) == "false" {
+            enc_false = true
+        }
+    }
+    if enc_false && !is_local_host(server) {
+        diagnostics.push(DiagnosticItem {
+            sev: "warn",
+            code: "ado_encrypt_false",
+            msg: "Encrypt=False on remote SQL Server (prefer Encrypt=True)",
+        })
+    }
+
+    let hosts = Vec.new<HostPort>()
+    if !server.is_empty() {
+        hosts.push(HostPort { host: server, port })
+    } else {
+        diagnostics.push(DiagnosticItem { sev: "err", code: "missing_host", msg: "Missing Server/Data Source hostname" })
+    }
+
+    let outputs = build_outputs("mssql", "adonet", username, password, has_password_key, hosts, database, params, false)
+    let outputs_red = build_outputs("mssql", "adonet", username, password, has_password_key, hosts, database, params, true)
+    ConnStrResult {
+        ok: true,
+        dialect: "mssql",
+        scheme: "adonet",
+        is_ado_net: true,
+        username,
+        password: password.clone(),
+        password_encoded: password,
+        has_colon: has_password_key,
+        hosts,
+        database,
+        params,
+        diagnostics,
+        outputs,
+        outputs_redacted: outputs_red,
+    }
+}
+
+priv fn parse_prisma_sqlserver_uri(rest: str, move diagnostics: Vec<DiagnosticItem>) -> ConnStrResult {
+    let tokens = split_adonet_tokens(rest)
+    let host = ""
+    let port = ""
+    let database = ""
+    let username = ""
+    let password = ""
+    let has_pw = false
+    let params = Vec.new<ParamItem>()
+
+    if tokens.len() > 0u64 {
+        let first = tokens[0u64].trim()
+        // First segment is host[:port] (or user:pass@host:port)
+        let host_part = first.clone()
+        let at_opt: Option<u64> = try { Option.Some(first.find("@")?) } catch { _ => Option.None }
+        match at_opt {
+            .Some(ai) => {
+                let ui = slice_bytes_str(first, 0u64, ai)
+                host_part = slice_bytes_str(first, ai + 1u64, first.len())
+                let ci_opt: Option<u64> = try { Option.Some(ui.find(":")?) } catch { _ => Option.None }
+                match ci_opt {
+                    .Some(ci) => {
+                        username = decode_percent_safe(slice_bytes_str(ui, 0u64, ci))
+                        password = decode_percent_safe(slice_bytes_str(ui, ci + 1u64, ui.len()))
+                        has_pw = true
+                    }
+                    .None => { username = decode_percent_safe(ui) }
+                }
+            }
+            .None => {}
+        }
+        let colon_idx = host_part.len()
+        for j in 0u64..host_part.len() {
+            if host_part.byte(j) == 58u8 { colon_idx = j }
+        }
+        if colon_idx < host_part.len() {
+            host = slice_bytes_str(host_part, 0u64, colon_idx)
+            port = slice_bytes_str(host_part, colon_idx + 1u64, host_part.len())
+        } else {
+            host = host_part
+        }
+    }
+
+    let idx: u64 = 1u64
+    while idx < tokens.len() {
+        let t = tokens[idx].trim()
+        let eq_opt: Option<u64> = try { Option.Some(t.find("=")?) } catch { _ => Option.None }
+        match eq_opt {
+            .Some(eq) => {
+                let k = slice_bytes_str(t, 0u64, eq).trim()
+                let v = slice_bytes_str(t, eq + 1u64, t.len()).trim()
+                let kl = ascii_lower(k)
+                if kl == "database" || kl == "initial catalog" { database = v }
+                else if kl == "user" || kl == "user id" || kl == "username" { username = v }
+                else if kl == "password" || kl == "pwd" {
+                    has_pw = true
+                    if v.starts_with("{") && v.ends_with("}") && v.len() >= 2u64 {
+                        password = slice_bytes_str(v, 1u64, v.len() - 1u64).replace("}}", "}")
+                    } else {
+                        password = v
+                    }
+                } else {
+                    params.push(ParamItem { enabled: true, key: k, value: v })
+                }
+            }
+            .None => {}
+        }
+        idx = idx + 1u64
+    }
+
+    let hosts = Vec.new<HostPort>()
+    if !host.is_empty() { hosts.push(HostPort { host, port }) }
+    let outputs = build_outputs("mssql", "adonet", username, password, has_pw, hosts, database, params, false)
+    let outputs_red = build_outputs("mssql", "adonet", username, password, has_pw, hosts, database, params, true)
+    ConnStrResult {
+        ok: true,
+        dialect: "mssql",
+        scheme: "adonet",
+        is_ado_net: true,
+        username,
+        password: password.clone(),
+        password_encoded: password,
+        has_colon: has_pw,
+        hosts,
+        database,
+        params,
+        diagnostics,
+        outputs,
+        outputs_redacted: outputs_red,
+    }
+}
+
+priv fn has_later_authority_after_q(rest: str, q_pos: u64) -> bool {
+    // True if after q_pos there is an '@' whose right side looks like a real host with '/' or ':digits'
+    // (meaning q_pos was a '?' inside a password, NOT the real query string start!)
+    let n = rest.len()
+    let i = q_pos + 1u64
+    while i < n {
+        if rest.byte(i) == 64u8 {
+            let after = slice_bytes_str(rest, i + 1u64, n)
+            if looks_like_host_segment(after) {
+                // Distinguish password-containing-? followed by @host:port/db vs query param ?email=ops@prod.com
+                let has_slash_or_port = false
+                let k: u64 = 0u64
+                while k < after.len() {
+                    let b = after.byte(k)
+                    if b == 47u8 || b == 63u8 { has_slash_or_port = true; break }
+                    if b == 58u8 && k + 1u64 < after.len() {
+                        let nb = after.byte(k + 1u64)
+                        if nb >= 48u8 && nb <= 57u8 { has_slash_or_port = true; break }
+                    }
+                    k = k + 1u64
+                }
+                if has_slash_or_port { return true }
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn find_authority_at(rest: str) -> Option<u64> {
+    // Find the real query string boundary '?' (ignoring '?' inside passwords that precede @host:port/db)
+    let limit = rest.len()
+    let q_scan: u64 = 0u64
+    while q_scan < rest.len() {
+        if rest.byte(q_scan) == 63u8 {
+            if !has_later_authority_after_q(rest, q_scan) {
+                limit = q_scan
+                break
+            }
+        }
+        q_scan = q_scan + 1u64
+    }
+
+    // Pass 1: Search backwards within rest[0..limit] for rightmost '@' whose right side is a clean host
+    let idx_rev = limit
+    while idx_rev > 0u64 {
+        let pos = idx_rev - 1u64
+        if rest.byte(pos) == 64u8 {
+            let after = slice_bytes_str(rest, pos + 1u64, limit)
+            if looks_like_host_segment(after) {
+                return Option.Some(pos)
+            }
+        }
+        idx_rev = idx_rev - 1u64
+    }
+
+    // Pass 2 (Security fallback): If '@' exists before limit (e.g. user:pass@host:abc/db or user:pass@:5432/db
+    // or user:pass@/mydb), still split userinfo on the rightmost '@' so passwords NEVER leak into host/redacted!
+    let idx2 = limit
+    while idx2 > 0u64 {
+        let pos = idx2 - 1u64
+        if rest.byte(pos) == 64u8 {
+            let before = slice_bytes_str(rest, 0u64, pos)
+            // Avoid mistaking host/path/user@email.com (where '/' appears before any ':') for userinfo
+            let first_slash: Option<u64> = try { Option.Some(before.find("/")?) } catch { _ => Option.None }
+            let first_colon: Option<u64> = try { Option.Some(before.find(":")?) } catch { _ => Option.None }
+            let looks_like_path_at = match (first_slash, first_colon) {
+                (.Some(si), .Some(ci)) => si < ci,
+                (.Some(_), .None) => true,
+                _ => false,
+            }
+            if !looks_like_path_at {
+                return Option.Some(pos)
+            }
+        }
+        idx2 = idx2 - 1u64
+    }
+
+    Option.None
+}
+
+priv fn is_env_key_ident(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+                 (b >= 48u8 && b <= 57u8) || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn parse_connstr(raw: str) -> ConnStrResult {
+    let empty_outputs = ConnStrOutputs { uri: "", env: "", cli: "", redacted: "", libpq: "", jdbc: "", prisma: "", sqlalchemy: "", json: "" }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ConnStrResult {
+            ok: false, dialect: "postgres", scheme: "postgresql", is_ado_net: false,
+            username: "", password: "", password_encoded: "", has_colon: false,
+            hosts: Vec.new<HostPort>(), database: "", params: Vec.new<ParamItem>(),
+            diagnostics: Vec.new<DiagnosticItem>(),
+            outputs: empty_outputs.clone(), outputs_redacted: empty_outputs,
+        }
+    }
+
+    let diagnostics = Vec.new<DiagnosticItem>()
+    if trimmed != raw {
+        diagnostics.push(DiagnosticItem { sev: "warn", code: "outer_ws", msg: "Leading or trailing whitespace" })
+    }
+
+    // Strip optional `export KEY=...` or `KEY=...` .env assignment prefix when followed by a URI
+    let env_check = trimmed.clone()
+    let stripped_export = false
+    if env_check.starts_with("export ") || env_check.starts_with("export\t") {
+        env_check = slice_bytes_str(env_check, 7u64, env_check.len()).trim()
+        stripped_export = true
+    }
+    let eq_env: Option<u64> = try { Option.Some(env_check.find("=")?) } catch { _ => Option.None }
+    match eq_env {
+        .Some(ei) => {
+            let lhs = slice_bytes_str(env_check, 0u64, ei).trim()
+            let rhs = slice_bytes_str(env_check, ei + 1u64, env_check.len()).trim()
+            let lhs_low = ascii_lower(lhs)
+            if is_env_key_ident(lhs) && lhs_low != "server" && lhs_low != "data" && (rhs.contains("://") || stripped_export) {
+                trimmed = rhs
+                diagnostics.push(DiagnosticItem { sev: "warn", code: "env_prefix", msg: "Stripped .env assignment prefix" })
+            }
+        }
+        .None => {}
+    }
+
+    if trimmed.len() >= 2u64 {
+        let first_b = trimmed.byte(0u64)
+        let last_b = trimmed.byte(trimmed.len() - 1u64)
+        if (first_b == 34u8 && last_b == 34u8) || (first_b == 39u8 && last_b == 39u8) {
+            diagnostics.push(DiagnosticItem { sev: "warn", code: "wrapping_quotes", msg: "Wrapping quotes from .env paste" })
+            trimmed = slice_bytes_str(trimmed, 1u64, trimmed.len() - 1u64)
+        }
+    }
+
+    let scheme_sep: Option<u64> = try { Option.Some(trimmed.find("://")?) } catch { _ => Option.None }
+    if scheme_sep.is_none() {
+        let low = ascii_lower(trimmed)
+        if low.contains("server=") || low.contains("data source=") {
+            return parse_adonet(trimmed, move diagnostics)
+        }
+    }
+
+    let scheme = "postgresql"
+    let rest = trimmed.clone()
+    match scheme_sep {
+        .Some(idx) => {
+            let s_cand = ascii_lower(slice_bytes_str(trimmed, 0u64, idx))
+            if !s_cand.is_empty() && !s_cand.contains("@") && !s_cand.contains("/") && !has_whitespace(s_cand) {
+                scheme = s_cand
+                rest = slice_bytes_str(trimmed, idx + 3u64, trimmed.len())
+                if !is_known_scheme(scheme) {
+                    diagnostics.push(DiagnosticItem { sev: "err", code: "unknown_scheme", msg: "Unsupported or unknown database scheme" })
+                }
+            } else {
+                diagnostics.push(DiagnosticItem { sev: "err", code: "missing_scheme", msg: "Invalid or missing scheme://" })
+            }
+        }
+        .None => {
+            diagnostics.push(DiagnosticItem { sev: "warn", code: "missing_scheme", msg: "Missing scheme:// (assumed postgresql://)" })
+        }
+    }
+
+    // Prisma SQL Server semicolon URI: sqlserver://host:port;database=...;user=...;password=...
+    if scheme == "sqlserver" && rest.contains(";") {
+        return parse_prisma_sqlserver_uri(rest, move diagnostics)
+    }
+
+    let dialect = dialect_from_scheme(scheme)
+    let auth_end = find_authority_at(rest)
+
+    let user_raw = ""
+    let pass_raw = ""
+    let has_colon = false
+    let host_and_tail = rest.clone()
+
+    match auth_end {
+        .Some(aidx) => {
+            let ui = slice_bytes_str(rest, 0u64, aidx)
+            host_and_tail = slice_bytes_str(rest, aidx + 1u64, rest.len())
+            let fc: Option<u64> = try { Option.Some(ui.find(":")?) } catch { _ => Option.None }
+            match fc {
+                .Some(cidx) => {
+                    has_colon = true
+                    user_raw = slice_bytes_str(ui, 0u64, cidx)
+                    pass_raw = slice_bytes_str(ui, cidx + 1u64, ui.len())
+                }
+                .None => { user_raw = ui }
+            }
+
+            if user_raw.contains("@") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_at", msg: "Unencoded \"@\" in username -> %40" }) }
+            if user_raw.contains("#") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_hash", msg: "Unencoded \"#\" in username -> %23" }) }
+            if user_raw.contains("?") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_q", msg: "Unencoded \"?\" in username -> %3F" }) }
+            if user_raw.contains("/") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_slash", msg: "Unencoded \"/\" in username -> %2F" }) }
+            if has_invalid_percent(user_raw) { diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_percent", msg: "Invalid \"%\" escape in username -> %25" }) }
+            if has_whitespace(user_raw) { diagnostics.push(DiagnosticItem { sev: "err", code: "space_in_auth", msg: "Space in username -> %20" }) }
+
+            if pass_raw.contains("@") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_at", msg: "Unencoded \"@\" in password -> %40" }) }
+            if pass_raw.contains("#") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_hash", msg: "Unencoded \"#\" in password truncates URI -> %23" }) }
+            if pass_raw.contains("?") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_q", msg: "Unencoded \"?\" in password starts query early -> %3F" }) }
+            if pass_raw.contains("/") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_slash", msg: "Unencoded \"/\" in password ends authority -> %2F" }) }
+            if pass_raw.contains(":") { diagnostics.push(DiagnosticItem { sev: "err", code: "unescaped_colon", msg: "Unencoded \":\" in password -> %3A" }) }
+            if has_invalid_percent(pass_raw) { diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_percent", msg: "Invalid \"%\" escape in password -> %25" }) }
+            if has_whitespace(pass_raw) { diagnostics.push(DiagnosticItem { sev: "err", code: "space_in_auth", msg: "Space in password -> %20" }) }
+
+            if dialect == "redis" && user_raw.is_empty() && !pass_raw.is_empty() {
+                diagnostics.push(DiagnosticItem { sev: "warn", code: "redis_empty_user", msg: "Empty Redis user (:pass@) — recommend default:pass@" })
+            }
+        }
+        .None => {}
+    }
+
+    let frag_opt: Option<u64> = try { Option.Some(host_and_tail.find("#")?) } catch { _ => Option.None }
+    match frag_opt {
+        .Some(fi) => {
+            host_and_tail = slice_bytes_str(host_and_tail, 0u64, fi)
+            diagnostics.push(DiagnosticItem { sev: "warn", code: "fragment_stripped", msg: "Removed URL #fragment" })
+        }
+        .None => {}
+    }
+
+    let query_str = ""
+    let q_opt: Option<u64> = try { Option.Some(host_and_tail.find("?")?) } catch { _ => Option.None }
+    match q_opt {
+        .Some(qi) => {
+            query_str = slice_bytes_str(host_and_tail, qi + 1u64, host_and_tail.len())
+            host_and_tail = slice_bytes_str(host_and_tail, 0u64, qi)
+        }
+        .None => {}
+    }
+
+    let path_str = ""
+    let s_opt: Option<u64> = try { Option.Some(host_and_tail.find("/")?) } catch { _ => Option.None }
+    match s_opt {
+        .Some(si) => {
+            path_str = slice_bytes_str(host_and_tail, si + 1u64, host_and_tail.len())
+            host_and_tail = slice_bytes_str(host_and_tail, 0u64, si)
+        }
+        .None => {}
+    }
+
+    let params = Vec.new<ParamItem>()
+    let has_unix_socket = false
+    let seen_params = Set.new<str>()
+    let dup_param_reported = false
+    if !query_str.is_empty() {
+        let pairs = query_str.split("&")
+        for pair in pairs {
+            if pair.is_empty() { continue }
+            let eq_opt: Option<u64> = try { Option.Some(pair.find("=")?) } catch { _ => Option.None }
+            let k = ""
+            let v = ""
+            match eq_opt {
+                .Some(eq) => {
+                    k = decode_percent_safe(slice_bytes_str(pair, 0u64, eq))
+                    v = decode_percent_safe(slice_bytes_str(pair, eq + 1u64, pair.len()))
+                }
+                .None => { k = decode_percent_safe(pair) }
+            }
+            let kl = ascii_lower(k.trim())
+            if (kl == "host" && v.starts_with("/")) || kl == "unix_socket" {
+                has_unix_socket = true
+            }
+            if !kl.is_empty() && !seen_params.insert(kl) && !dup_param_reported {
+                dup_param_reported = true
+                diagnostics.push(DiagnosticItem { sev: "warn", code: "dup_param", msg: "Duplicate query parameter detected" })
+            }
+            params.push(ParamItem { enabled: true, key: k, value: v })
+        }
+    }
+
+    let hosts = Vec.new<HostPort>()
+    let seen_hosts = Set.new<str>()
+    let dup_host_reported = false
+    let bad_port_reported = false
+    let bad_host_reported = false
+
+    if !host_and_tail.trim().is_empty() {
+        let host_parts = host_and_tail.split(",")
+        for hp in host_parts {
+            let t = hp.trim()
+            if t.is_empty() { continue }
+            let h_val = ""
+            let p_val = ""
+            if t.starts_with("[") {
+                let ci_opt: Option<u64> = try { Option.Some(t.find("]")?) } catch { _ => Option.None }
+                match ci_opt {
+                    .Some(ci) => {
+                        h_val = slice_bytes_str(t, 0u64, ci + 1u64)
+                        if ci + 1u64 < t.len() && t.byte(ci + 1u64) == 58u8 {
+                            p_val = slice_bytes_str(t, ci + 2u64, t.len())
+                        }
+                    }
+                    .None => { h_val = t }
+                }
+            } else {
+                let last_colon = t.len()
+                for j in 0u64..t.len() {
+                    if t.byte(j) == 58u8 { last_colon = j }
+                }
+                if last_colon < t.len() {
+                    h_val = slice_bytes_str(t, 0u64, last_colon)
+                    p_val = slice_bytes_str(t, last_colon + 1u64, t.len())
+                } else {
+                    h_val = t
+                }
+            }
+
+            if !h_val.is_empty() && !is_valid_host_chars(h_val) && !bad_host_reported {
+                bad_host_reported = true
+                diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_host", msg: "Invalid characters or whitespace in hostname" })
+            }
+            if !p_val.is_empty() && !is_valid_port_str(p_val) && !bad_port_reported {
+                bad_port_reported = true
+                diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_port", msg: "Invalid port (must be 1-65535)" })
+            }
+            if h_val.is_empty() && !p_val.is_empty() {
+                diagnostics.push(DiagnosticItem { sev: "err", code: "missing_host", msg: "Missing hostname before :port" })
+            }
+            let hk_b = std.bytes.Bytes.new()
+            hk_b.push_str(ascii_lower(h_val))
+            hk_b.push_byte(58u8)
+            hk_b.push_str(p_val)
+            let hk = try { hk_b.to_str()? } catch { _ => h_val.clone() }
+            if !h_val.is_empty() && !seen_hosts.insert(hk) && !dup_host_reported {
+                dup_host_reported = true
+                diagnostics.push(DiagnosticItem { sev: "warn", code: "dup_host", msg: "Duplicate host entry" })
+            }
+            hosts.push(HostPort { host: h_val, port: p_val })
+        }
+    }
+
+    if hosts.is_empty() && !has_unix_socket {
+        diagnostics.push(DiagnosticItem { sev: "err", code: "missing_host", msg: "Missing hostname" })
+    }
+
+    if scheme == "mongodb+srv" {
+        let has_srv_port = false
+        for h in hosts {
+            if !h.port.is_empty() { has_srv_port = true }
+        }
+        if has_srv_port {
+            diagnostics.push(DiagnosticItem { sev: "err", code: "srv_port", msg: "mongodb+srv:// forbids explicit :port" })
+        }
+        if hosts.len() > 1u64 {
+            diagnostics.push(DiagnosticItem { sev: "err", code: "srv_multihost", msg: "mongodb+srv:// allows only one hostname" })
+        }
+    }
+
+    if dialect == "redis" && hosts.len() > 1u64 {
+        diagnostics.push(DiagnosticItem { sev: "err", code: "redis_multihost", msg: "Redis URI supports only a single host" })
+    }
+    if dialect == "mysql" && hosts.len() > 1u64 {
+        diagnostics.push(DiagnosticItem { sev: "warn", code: "mysql_multihost", msg: "Multi-host MySQL URIs are only supported by JDBC" })
+    }
+
+    let username = decode_percent_safe(user_raw)
+    let password = decode_percent_safe(pass_raw)
+    let database = decode_percent_safe(path_str)
+
+    if dialect == "postgres" && hosts.len() > 0u64 && !is_local_host(hosts[0u64].host) {
+        let has_ssl = false
+        for item in params {
+            if item.enabled && ascii_lower(item.key) == "sslmode" { has_ssl = true }
+        }
+        if !has_ssl {
+            diagnostics.push(DiagnosticItem { sev: "warn", code: "missing_sslmode", msg: "Missing sslmode=require on remote Postgres host" })
+        }
+    }
+
+    let pw_enc = if password.is_empty() { "" } else { encode_rfc3986(password) }
+    let outputs = build_outputs(dialect, scheme, username, password, has_colon || !password.is_empty(), hosts, database, params, false)
+    let outputs_red = build_outputs(dialect, scheme, username, password, has_colon || !password.is_empty(), hosts, database, params, true)
+
+    ConnStrResult {
+        ok: true,
+        dialect,
+        scheme,
+        is_ado_net: false,
+        username,
+        password,
+        password_encoded: pw_enc,
+        has_colon: has_colon || !pass_raw.is_empty(),
+        hosts,
+        database,
+        params,
+        diagnostics,
+        outputs,
+        outputs_redacted: outputs_red,
+    }
+}
+
+pub fn fix_connstr(raw: str) -> ConnStrResult {
+    let p = parse_connstr(raw)
+    if !p.ok { return p }
+    let username = p.username.clone()
+
+    // Deduplicate hosts by case-insensitive host:port (preserving first-seen order)
+    let hosts = Vec.new<HostPort>()
+    let seen_h = Set.new<str>()
+    for h in p.hosts {
+        let hk_b = std.bytes.Bytes.new()
+        hk_b.push_str(ascii_lower(h.host.trim()))
+        hk_b.push_byte(58u8)
+        hk_b.push_str(h.port.trim())
+        let hk = try { hk_b.to_str()? } catch { _ => h.host.clone() }
+        if seen_h.insert(hk) {
+            hosts.push(h.clone())
+        }
+    }
+
+    // Deduplicate query params by case-insensitive key (keeping last value, preserving first-seen key order)
+    let params = Vec.new<ParamItem>()
+    for item in p.params {
+        let kl = ascii_lower(item.key.trim())
+        if kl.is_empty() { continue }
+        let updated = false
+        for existing in mut params {
+            if ascii_lower(existing.key.trim()) == kl {
+                existing.value = item.value.clone()
+                existing.enabled = item.enabled
+                updated = true
+                break
+            }
+        }
+        if !updated {
+            params.push(item.clone())
+        }
+    }
+
+    if p.scheme == "mongodb+srv" && hosts.len() > 0u64 {
+        let h0 = HostPort { host: hosts[0u64].host.clone(), port: "" }
+        hosts = Vec.new<HostPort>()
+        hosts.push(move h0)
+    }
+    if p.dialect == "redis" && username.is_empty() && !p.password.is_empty() {
+        username = "default"
+    }
+    if p.dialect == "postgres" && hosts.len() > 0u64 && !is_local_host(hosts[0u64].host) {
+        let has_ssl = false
+        for item in params {
+            if item.enabled && ascii_lower(item.key) == "sslmode" { has_ssl = true }
+        }
+        if !has_ssl {
+            params.push(ParamItem { enabled: true, key: "sslmode", value: "require" })
+        }
+    }
+    if p.is_ado_net && hosts.len() > 0u64 && !is_local_host(hosts[0u64].host) {
+        let found = false
+        for item in mut params {
+            if ascii_lower(item.key) == "encrypt" {
+                item.value = "True"
+                found = true
+            }
+        }
+        if !found {
+            params.push(ParamItem { enabled: true, key: "Encrypt", value: "True" })
+        }
+    }
+
+    let fixed_str = build_canonical(p.scheme, username, p.password, p.has_colon, hosts, p.database, params, false)
+    parse_connstr(fixed_str)
+}
+
+pub fn build_from_fields(
+    scheme: str,
+    username: str,
+    password: str,
+    hosts: Vec<HostPort>,
+    database: str,
+    params: Vec<ParamItem>,
+) -> ConnStrResult {
+    let built = build_canonical(scheme, username, password, !password.is_empty(), hosts, database, params, false)
+    parse_connstr(built)
+}

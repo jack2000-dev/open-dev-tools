@@ -1,0 +1,4 @@
+module COdtCore {
+    header "odtcore.h"
+    export *
+}

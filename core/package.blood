@@ -1,0 +1,5 @@
+Package {
+    name: "odt_core"
+    caps: []
+    ffi: Ffi { symbols: ["odt_*"] }
+}

@@ -1,0 +1,9 @@
+local/
+build/
+dist/
+.build/
+macos/.build/
+integrations/raycast/extension/node_modules/
+integrations/raycast/extension/raycast-env.d.ts
+.DS_Store
+*.xcuserstate

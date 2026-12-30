@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ODT="${ODT:-$ROOT/dist/OpenDevTools.app/Contents/MacOS/odt}"
+
+if [[ ! -x "$ODT" ]]; then
+  echo "ERROR: $ODT not found or not executable. Run scripts/build-app.sh first."
+  exit 1
+fi
+
+python3 - "$ODT" <<'PY'
+import json
+import subprocess
+import sys
+
+ODT = sys.argv[1]
+passed = 0
+failed = 0
+
+def run_eval(payload):
+    proc = subprocess.run(
+        [ODT, "eval"],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+    )
+    try:
+        return json.loads(proc.stdout), proc.returncode
+    except Exception as e:
+        raise AssertionError(f"Non-JSON output (rc={proc.returncode}): stdout={proc.stdout!r} stderr={proc.stderr!r}") from e
+
+def check(name, cond, detail=""):
+    global passed, failed
+    if cond:
+        passed += 1
+    else:
+        failed += 1
+        print(f"FAIL [{name}]: {detail}")
+
+# --- 1. Connection Strings: All 5 Dialects & Real-World Edge Cases ---
+
+# 1.1 Built-in Postgres preset
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgres://prod_admin:p@ss#99%raw@db-primary.acme.internal:5432/billing_prod?connect_timeout=10"})
+check("pg-preset-parse", r["ok"] and r["password"] == "p@ss#99%raw" and r["database"] == "billing_prod" and len(r["diagnostics"]) == 4, r)
+check("pg-preset-jdbc", r["outputs"]["jdbc"].startswith("jdbc:postgresql://db-primary.acme.internal:5432/billing_prod") and "connect_timeout=10" in r["outputs"]["jdbc"], r["outputs"]["jdbc"])
+check("pg-preset-prisma", 'provider = "postgresql"' in r["outputs"]["prisma"] and ";" not in r["outputs"]["prisma"], r["outputs"]["prisma"])
+check("pg-preset-redact", "p@ss" not in r["outputs"]["redacted"] and "__ODT_SEC_1__" in r["outputs"]["redacted"], r["outputs"]["redacted"])
+
+# 1.2 Built-in MongoDB SRV preset (P0-1 regression)
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "mongodb+srv://app_svc:m@ngo/key?v=1@cluster0.xyz99.mongodb.net:27017/orders?retryWrites=true"})
+check("mongo-preset-fields", r["username"] == "app_svc" and r["password"] == "m@ngo/key?v=1" and r["hosts"][0]["host"] == "cluster0.xyz99.mongodb.net" and r["database"] == "orders" and r["params"][0]["key"] == "retryWrites", r)
+check("mongo-preset-redact-safe", "ngo/key" not in r["outputs"]["redacted"] and "__ODT_SEC_1__" in r["outputs"]["redacted"], r["outputs"]["redacted"])
+check("mongo-exports-valid", 'provider = "mongodb"' in r["outputs"]["prisma"] and r["outputs"]["jdbc"] == "" and r["outputs"]["sqlalchemy"] == "" and r["outputs"]["libpq"] == "", r["outputs"])
+rf, _ = run_eval({"tool": "connstr", "action": "fix", "input": "mongodb+srv://app_svc:m@ngo/key?v=1@cluster0.xyz99.mongodb.net:27017/orders?retryWrites=true"})
+check("mongo-preset-fix", len(rf["diagnostics"]) == 0 and ":27017" not in rf["outputs"]["uri"] and rf["hosts"][0]["host"] == "cluster0.xyz99.mongodb.net", rf)
+
+# 1.3 Bad-port / empty-host / Prisma sqlserver:// redaction safety (P0-2 regression)
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgresql://user:SUPERSECRET@host:abc/db"})
+check("bad-port-redact", "SUPERSECRET" not in r["outputs"]["redacted"] and any(d["code"] == "invalid_port" for d in r["diagnostics"]), r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgresql://user:SUPERSECRET@:5432/db"})
+check("empty-host-redact", "SUPERSECRET" not in r["outputs"]["redacted"] and any(d["code"] == "missing_host" for d in r["diagnostics"]), r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgresql://user:pass@host:99999/db"})
+check("port-range-check", any(d["code"] == "invalid_port" for d in r["diagnostics"]), r["diagnostics"])
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "sqlserver://myserver.database.windows.net:1433;database=mydb;user=admin;password=MyTopSecret;encrypt=true"})
+check("prisma-sqlserver-redact", r["dialect"] == "mssql" and r["password"] == "MyTopSecret" and "MyTopSecret" not in r["outputs"]["redacted"], r)
+
+# 1.4 .env / export paste stripping (P0-3 regression)
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": 'export DATABASE_URL="postgres://u:p@ss@db.example.com:5432/app"'})
+check("env-paste-strip", r["scheme"] == "postgres" and r["database"] == "app" and r["password"] == "p@ss", r)
+
+# 1.5 Postgres Unix socket & multi-host
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgresql:///mydb?host=/var/run/postgresql"})
+check("pg-unix-socket", len(r["hosts"]) == 0 and "host=localhost" not in r["outputs"]["libpq"] and r["outputs"]["uri"] == "postgresql:///mydb?host=%2Fvar%2Frun%2Fpostgresql", r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "postgres://u:p@h1:5432,h2/db?pgbouncer=true"})
+check("pg-multihost-libpq-sa", "port=5432,5432" in r["outputs"]["libpq"] and "pgbouncer" not in r["outputs"]["libpq"] and "pgbouncer" not in r["outputs"]["cli"] and "?host=h1&port=5432&host=h2" in r["outputs"]["sqlalchemy"], r["outputs"])
+
+# 1.6 Upstash Redis & MySQL/MariaDB
+r, _ = run_eval({"tool": "connstr", "action": "fix", "input": "rediss://:s3cr@t%tok@us1-cat.upstash.io:6379/0"})
+check("redis-exports", r["username"] == "default" and r["outputs"]["prisma"] == "" and r["outputs"]["sqlalchemy"] == "" and r["outputs"]["jdbc"] == "" and r["outputs"]["libpq"] == "", r["outputs"])
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "mariadb://app_user:p@ss@db.internal:3306/shop?charset=utf8mb4"})
+check("mariadb-exports", r["outputs"]["jdbc"].startswith("jdbc:mariadb://") and "mysql://" in r["outputs"]["prisma"] and r["outputs"]["cli"].startswith("mariadb "), r["outputs"])
+
+# 1.7 SQL Server ADO.NET (tcp:, named instance, single-quoted password, Prisma/SQLAlchemy/JDBC/sqlcmd)
+r, _ = run_eval({"tool": "connstr", "action": "fix", "input": 'Server=tcp:myserver.database.windows.net,1433;Initial Catalog=mydb;User ID=admin;Password=pa;ss"26;Encrypt=False;'})
+check("adonet-tcp-and-exports", r["hosts"][0]["host"] == "myserver.database.windows.net" and "sqlserver://myserver.database.windows.net:1433" in r["outputs"]["prisma"] and "driver=ODBC+Driver+18+for+SQL+Server" in r["outputs"]["sqlalchemy"] and "Encrypt=True" in r["outputs"]["jdbc"] and "sqlcmd -S 'myserver.database.windows.net,1433'" in r["outputs"]["cli"], r["outputs"])
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": r"Server=myhost\SQLEXPRESS;Database=app;Trusted_Connection=True;"})
+check("adonet-named-instance", r["hosts"][0]["port"] == "" and " -E" in r["outputs"]["cli"], r)
+
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "Server=db.local,1433;Database=app;User Id=sa;Password='a;b''c=d';Encrypt=True;"})
+check("adonet-single-quote", r["password"] == "a;b'c=d" and len(r["diagnostics"]) == 0, r)
+
+# 1.8 Garbage input rejected with error diagnostic & Auto-Fix deduplicates duplicate params
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "hello world"})
+check("garbage-host-error", any(d["sev"] == "err" for d in r["diagnostics"]), r["diagnostics"])
+
+r, _ = run_eval({"tool": "connstr", "action": "fix", "input": "postgres://u:p@db.example.com:5432/app?connect_timeout=10&sslmode=require&connect_timeout=15"})
+check("autofix-dedup-params", len(r["diagnostics"]) == 0 and len(r["params"]) == 2 and "connect_timeout=15" in r["outputs"]["uri"], r)
+
+# --- 2. Escaper & .env Audit/Diff ---
+r, _ = run_eval({"tool": "escape", "input": "line1\r\n$HOME'q\""})
+check("escape-crlf", "\\r\\n" in r["docker_env"] and "\\r\\n" in r["single_line"] and "$$HOME" in r["docker_env"], r)
+
+r, _ = run_eval({
+    "tool": "env_diff",
+    "example": "DB_URL=\nREDIS_URL=\nPRIVATE_KEY=\n",
+    "local": 'export DB_URL="postgres://localhost/app"\nREDIS_URL=\nPRIVATE_KEY="-----BEGIN KEY-----\nMIIE==\n-----END KEY-----"\nREACT_APP_SECRET=sk-proj-1234567890abcdef12345678\n'
+})
+rows_by_key = {row["key"]: row["kind"] for row in r["rows"]}
+check("env-diff-multiline-leak-empty", rows_by_key.get("REACT_APP_SECRET") == "leak" and rows_by_key.get("REDIS_URL") == "empty" and "MIIE" not in rows_by_key, r)
+
+# --- 3. Secret Scrubber ---
+r, _ = run_eval({"tool": "scrub", "input": "https://registry.npmjs.org:443/@scope/pkg http://localhost:3000/users/alice@example.com sk-production-cluster-01"})
+check("scrub-no-false-positives", len(r["findings"]) == 0 and "@scope/pkg" in r["scrubbed"] and "alice@example.com" in r["scrubbed"], r)
+
+r, _ = run_eval({"tool": "scrub", "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA123456\n-----END RSA PRIVATE KEY-----\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\nDB_PASSWORD=\"s3cr3tPass!\"\n{\"api_key\":\"live_secret_987654321\"}\ngithub_pat_11ABCDEFG0123456789_abcdefghij\nxoxb-123456789012-1234567890123-AbCdEfGh"})
+check("scrub-modern-secrets", len(r["findings"]) == 6 and "MIIEowIBAAKCAQEA" not in r["scrubbed"] and "wJalrXUtnFEMI" not in r["scrubbed"] and "s3cr3tPass" not in r["scrubbed"] and "live_secret_987654321" not in r["scrubbed"] and "github_pat_" not in r["scrubbed"] and "xoxb-" not in r["scrubbed"], r)
+
+# --- 4. JWT & Auth ---
+r, _ = run_eval({"tool": "auth", "input": "Authorization: Basic dXNlcjpwYXNz"})
+check("auth-basic-redact-both", r["ok"] and '"user"' not in r["redacted_json"] and '"pass"' not in r["redacted_json"], r)
+
+# --- 5. K8s Secret ---
+r, _ = run_eval({"tool": "k8s", "action": "decode", "input": "apiVersion: v1\nkind: ConfigMap\ndata:\n  TOKEN: aGVsbG8="})
+check("k8s-configmap-untouched", r["converted"] == 0 and "stringData:" not in r["output"], r)
+
+r, _ = run_eval({"tool": "k8s", "action": "encode", "input": "apiVersion: v1\nkind: Secret\nstringData:\n  PEM: |-\n    line1\n    line2"})
+check("k8s-block-scalar-encode", r["converted"] == 1 and "PEM: bGluZTEKbGluZTI=" in r["output"], r)
+
+r, _ = run_eval({"tool": "k8s", "action": "decode", "input": "apiVersion: v1\nkind: Secret\ndata:\n  BAD: @@@not-base64@@@"})
+check("k8s-invalid-b64-untouched", r["converted"] == 0 and "stringData:" not in r["output"], r)
+
+# --- 6. JSON Diff ---
+r, _ = run_eval({"tool": "json", "action": "diff", "a": '{"id": 9007199254740992}', "b": '{"id": 9007199254740993}'})
+check("json-64bit-int-diff", r["ok"] and len(r["diffs"]) == 1, r)
+
+r, _ = run_eval({"tool": "json", "action": "diff", "a": '{"a.b": 1}', "b": '{"a.b": 2}'})
+check("json-dotted-key-path", r["ok"] and r["diffs"][0]["path"] == '$["a.b"]', r)
+
+r, _ = run_eval({"tool": "json", "action": "diff", "a": '{bad', "b": '{}'})
+check("json-specific-error-a", not r["ok"] and "Payload A" in r["error"], r)
+
+print(f"REAL-USAGE TEST SUITE: passed={passed} failed={failed}")
+sys.exit(0 if failed == 0 else 1)
+PY

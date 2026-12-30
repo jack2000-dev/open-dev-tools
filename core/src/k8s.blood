@@ -1,0 +1,292 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct K8sResult {
+    pub ok: bool,
+    pub output: str,
+    pub converted: u64,
+}
+
+priv fn leading_spaces(s: str) -> u64 {
+    let n: u64 = 0u64
+    while n < s.len() && s.byte(n) == 32u8 {
+        n = n + 1u64
+    }
+    n
+}
+
+priv fn strip_trailing_comment(s: str) -> str {
+    let t = s.trim()
+    let in_sq = false
+    let in_dq = false
+    let i: u64 = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 92u8 && in_dq && i + 1u64 < t.len() {
+            i = i + 2u64
+            continue
+        }
+        if b == 34u8 && !in_sq { in_dq = !in_dq }
+        else if b == 39u8 && !in_dq { in_sq = !in_sq }
+        else if b == 35u8 && !in_sq && !in_dq && (i == 0u64 || t.byte(i - 1u64) == 32u8 || t.byte(i - 1u64) == 9u8) {
+            return slice_bytes_str(t, 0u64, i).trim()
+        }
+        i = i + 1u64
+    }
+    t
+}
+
+priv fn yaml_escape_double(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b == 92u8 { out.push_str("\\\\") }
+        else if b == 34u8 { out.push_str("\\\"") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else { out.push_byte(b) }
+    }
+    try { out.to_str()? } catch { _ => s.clone() }
+}
+
+priv fn yaml_unescape_scalar(raw_val: str) -> str {
+    let t = strip_trailing_comment(raw_val)
+    if t.is_empty() { return "" }
+    let first = t.byte(0u64)
+    if first == 34u8 && t.ends_with("\"") && t.len() >= 2u64 {
+        let inner = slice_bytes_str(t, 1u64, t.len() - 1u64)
+        let out = std.bytes.Bytes.new()
+        let i: u64 = 0u64
+        while i < inner.len() {
+            let b = inner.byte(i)
+            if b == 92u8 && i + 1u64 < inner.len() {
+                let nxt = inner.byte(i + 1u64)
+                if nxt == 110u8 { out.push_byte(10u8) }
+                else if nxt == 114u8 { out.push_byte(13u8) }
+                else if nxt == 116u8 { out.push_byte(9u8) }
+                else if nxt == 92u8 { out.push_byte(92u8) }
+                else if nxt == 34u8 { out.push_byte(34u8) }
+                else { out.push_byte(nxt) }
+                i = i + 2u64
+            } else {
+                out.push_byte(b)
+                i = i + 1u64
+            }
+        }
+        return try { out.to_str()? } catch { _ => inner }
+    }
+    if first == 39u8 && t.ends_with("'") && t.len() >= 2u64 {
+        return slice_bytes_str(t, 1u64, t.len() - 1u64).replace("''", "'")
+    }
+    t
+}
+
+priv fn is_block_scalar_header(val: str) -> bool {
+    let t = strip_trailing_comment(val)
+    if t.is_empty() { return false }
+    let b0 = t.byte(0u64)
+    if b0 != 124u8 && b0 != 62u8 { return false }
+    if t.len() == 1u64 { return true }
+    for i in 1u64..t.len() {
+        let b = t.byte(i)
+        if b != 45u8 && b != 43u8 && (b < 49u8 || b > 57u8) { return false }
+    }
+    true
+}
+
+priv fn push_indent(mut out: std.bytes.Bytes, count: u64) {
+    for _ in 0u64..count { out.push_byte(32u8) }
+}
+
+pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
+    let lines = yaml.lines()
+    let out_lines = Vec.new<str>()
+    let converted: u64 = 0u64
+    let is_decode = mode != "encode"
+
+    // Track current YAML document `kind:` (reset on `---`).
+    // Empty `doc_kind` means user pasted a partial snippet (allow transform); non-Secret `kind:` (e.g. ConfigMap) is left untouched!
+    let doc_kind = ""
+    let idx: u64 = 0u64
+
+    while idx < lines.len() {
+        let line = lines[idx].clone()
+        let trimmed = line.trim()
+        let clean_trim = strip_trailing_comment(trimmed)
+        let indent = leading_spaces(line)
+
+        if clean_trim == "---" {
+            doc_kind = ""
+            out_lines.push(line)
+            idx = idx + 1u64
+            continue
+        }
+
+        if indent == 0u64 && clean_trim.starts_with("kind:") {
+            doc_kind = slice_bytes_str(clean_trim, 5u64, clean_trim.len()).trim()
+            out_lines.push(line)
+            idx = idx + 1u64
+            continue
+        }
+
+        let allow_transform = doc_kind.is_empty() || ascii_lower(doc_kind) == "secret"
+        let is_target_header = allow_transform && (
+            (is_decode && clean_trim == "data:") ||
+            (!is_decode && clean_trim == "stringData:")
+        )
+
+        if is_target_header {
+            let block_indent = indent
+            idx = idx + 1u64
+            let converted_lines = Vec.new<str>()
+            let unconverted_lines = Vec.new<str>()
+            let section_converted: u64 = 0u64
+
+            while idx < lines.len() {
+                let sl = lines[idx].clone()
+                let st = sl.trim()
+                let si = leading_spaces(sl)
+                if !st.is_empty() && !st.starts_with("#") && (si <= block_indent || strip_trailing_comment(st) == "---") {
+                    break
+                }
+                idx = idx + 1u64
+
+                if st.is_empty() || st.starts_with("#") {
+                    converted_lines.push(sl)
+                    continue
+                }
+
+                let colon_opt: Option<u64> = try { Option.Some(sl.find(":")?) } catch { _ => Option.None }
+                match colon_opt {
+                    .Some(ci) => {
+                        let key_part = slice_bytes_str(sl, 0u64, ci)
+                        let raw_val = slice_bytes_str(sl, ci + 1u64, sl.len()).trim()
+
+                        // Handle multiline YAML block scalars (|, |-, |+, >, >-, >+)
+                        if is_block_scalar_header(raw_val) {
+                            let header_clean = strip_trailing_comment(raw_val)
+                            let body_lines = Vec.new<str>()
+                            let min_body_indent: u64 = 999999u64
+                            while idx < lines.len() {
+                                let bl = lines[idx].clone()
+                                let bt = bl.trim()
+                                let bi = leading_spaces(bl)
+                                if !bt.is_empty() && bi <= si { break }
+                                if !bt.is_empty() && bi < min_body_indent { min_body_indent = bi }
+                                body_lines.push(bl)
+                                idx = idx + 1u64
+                            }
+
+                            if !is_decode {
+                                // Encode multiline stringData block scalar into base64
+                                let buf = std.bytes.Bytes.new()
+                                for bi_idx in 0u64..body_lines.len() {
+                                    if bi_idx > 0u64 { buf.push_byte(10u8) }
+                                    let b_line = body_lines[bi_idx].clone()
+                                    if min_body_indent < 999999u64 && b_line.len() >= min_body_indent {
+                                        buf.push_str(slice_bytes_str(b_line, min_body_indent, b_line.len()))
+                                    } else {
+                                        buf.push_str(b_line.trim())
+                                    }
+                                }
+                                if !header_clean.contains("-") {
+                                    buf.push_byte(10u8)
+                                }
+                                let plain_str = try { buf.to_str()? } catch { _ => "" }
+                                let enc = base64_encode(std.bytes.of_str(plain_str).view_of())
+                                let lb = std.bytes.Bytes.new()
+                                lb.push_str(key_part)
+                                lb.push_str(": ")
+                                lb.push_str(enc)
+                                let new_line = try { lb.to_str()? } catch { _ => sl }
+                                converted_lines.push(new_line)
+                                section_converted = section_converted + 1u64
+                            } else {
+                                // Decode mode: keep block scalar untouched without corrupting body lines
+                                unconverted_lines.push(sl)
+                                for b_line in body_lines { unconverted_lines.push(b_line.clone()) }
+                            }
+                            continue
+                        }
+
+                        if !raw_val.is_empty() {
+                            let scalar = yaml_unescape_scalar(raw_val)
+                            if is_decode {
+                                let dec_opt: Option<str> = try {
+                                    let bytes = base64_decode(scalar)?
+                                    Option.Some(std.text.from_utf8(bytes)?)
+                                } catch { _ => Option.None }
+                                match dec_opt {
+                                    .Some(plain) => {
+                                        let lb = std.bytes.Bytes.new()
+                                        lb.push_str(key_part)
+                                        lb.push_str(": \"")
+                                        lb.push_str(yaml_escape_double(plain))
+                                        lb.push_byte(34u8)
+                                        let new_line = try { lb.to_str()? } catch { _ => sl }
+                                        converted_lines.push(new_line)
+                                        section_converted = section_converted + 1u64
+                                        continue
+                                    }
+                                    .None => {
+                                        unconverted_lines.push(sl)
+                                        continue
+                                    }
+                                }
+                            } else {
+                                let enc = base64_encode(std.bytes.of_str(scalar).view_of())
+                                let lb = std.bytes.Bytes.new()
+                                lb.push_str(key_part)
+                                lb.push_str(": ")
+                                lb.push_str(enc)
+                                let new_line = try { lb.to_str()? } catch { _ => sl }
+                                converted_lines.push(new_line)
+                                section_converted = section_converted + 1u64
+                                continue
+                            }
+                        }
+                        unconverted_lines.push(sl)
+                    }
+                    .None => { unconverted_lines.push(sl) }
+                }
+            }
+
+            converted = converted + section_converted
+            if section_converted > 0u64 {
+                let hb = std.bytes.Bytes.new()
+                push_indent(mut hb, block_indent)
+                hb.push_str(if is_decode { "stringData:" } else { "data:" })
+                let hdr_line = try { hb.to_str()? } catch { _ => line.clone() }
+                out_lines.push(hdr_line)
+                for cl in converted_lines { out_lines.push(cl.clone()) }
+                // Preserve any binary/undecodable keys safely under their original section header
+                if unconverted_lines.len() > 0u64 {
+                    let ub = std.bytes.Bytes.new()
+                    push_indent(mut ub, block_indent)
+                    ub.push_str(if is_decode { "data:" } else { "stringData:" })
+                    let uhdr = try { ub.to_str()? } catch { _ => line.clone() }
+                    out_lines.push(uhdr)
+                    for ul in unconverted_lines { out_lines.push(ul.clone()) }
+                }
+            } else {
+                // Zero keys converted (e.g., invalid base64 or binary-only data): keep original header untouched!
+                out_lines.push(line)
+                for cl in converted_lines { out_lines.push(cl.clone()) }
+                for ul in unconverted_lines { out_lines.push(ul.clone()) }
+            }
+            continue
+        }
+
+        out_lines.push(line)
+        idx = idx + 1u64
+    }
+
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..out_lines.len() {
+        if i > 0u64 { out.push_byte(10u8) }
+        out.push_str(out_lines[i])
+    }
+    let output = try { out.to_str()? } catch { _ => yaml.clone() }
+    K8sResult { ok: true, output, converted }
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "odt_cli"
+    entry: "odt_cli.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "odt_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+}

@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release (macOS arm64)
+    runs-on: macos-15
+    env:
+      BLOOD_VERSION: "0.0.25"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+            TAG="v${VER}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('workspace.blood') }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+
+      - name: Add Blood to PATH
+        run: |
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check & test Blood core
+        run: |
+          blood check
+          blood test
+
+      - name: Build native app & CLI
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/build-app.sh
+
+      - name: Run end-to-end real-usage CLI tests
+        run: ./scripts/test-real-usage.sh
+
+      - name: Package .dmg, .zip & SHA256SUMS.txt
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SKIP_BUILD: "1"
+          DEVELOPER_ID_APP: ${{ secrets.DEVELOPER_ID_APP }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: ./scripts/package-release.sh
+
+      - name: Write Homebrew Tap Cask snippet to job summary
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          DMG_NAME="OpenDevTools-${VERSION}-arm64.dmg"
+          SHA="$(awk -v f="$DMG_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          {
+            echo "### Open Dev Tools v${VERSION}"
+            echo ""
+            echo "Update \`jack2000-dev/homebrew-tap\` (\`Casks/open-dev-tools.rb\`):"
+            echo '```ruby'
+            echo "version \"${VERSION}\""
+            echo "sha256 \"${SHA}\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Open Dev Tools ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/OpenDevTools-${{ steps.meta.outputs.version }}-arm64.dmg
+            dist/OpenDevTools-${{ steps.meta.outputs.version }}-arm64.zip
+            dist/SHA256SUMS.txt

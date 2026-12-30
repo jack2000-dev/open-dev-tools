@@ -1,0 +1,339 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct JsonDiffEntry {
+    pub kind: str,
+    pub path: str,
+    pub detail: str,
+}
+
+@derive(std.Json)
+pub struct JsonFormatResult {
+    pub ok: bool,
+    pub output: str,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct JsonDiffResult {
+    pub ok: bool,
+    pub diffs: Vec<JsonDiffEntry>,
+    pub error: str,
+}
+
+priv fn validate_single_json_doc(raw: str) -> bool {
+    let res: Option<str> = try { Option.Some(std.json.format_pretty(raw)?) } catch { _ => Option.None }
+    res.is_some()
+}
+
+priv fn emit_canonical_cursor(c: std.json.Cursor, sort_keys: bool, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let k = c.kind()?
+    match k {
+        std.json.Kind.Null => out.push_str("null"),
+        std.json.Kind.Bool => {
+            let v = c.as_bool()?
+            out.push_str(if v { "true" } else { "false" })
+        }
+        std.json.Kind.Number => out.push_bytes(c.raw()?),
+        std.json.Kind.Str => out.push_bytes(c.raw()?),
+        std.json.Kind.Array => {
+            out.push_byte(91u8)
+            let cur = c
+            let first = true
+            loop {
+                let elem_opt = cur.next_elem()?
+                let .Some(el) = elem_opt else { break }
+                if !first { out.push_byte(44u8) }
+                first = false
+                emit_canonical_cursor(el, sort_keys, mut out)?
+            }
+            out.push_byte(93u8)
+        }
+        std.json.Kind.Object => {
+            out.push_byte(123u8)
+            let cur = c
+            let keys = Vec.new<str>()
+            let vals = Map.new<str, str>()
+            loop {
+                let f_opt = cur.next_field()?
+                let .Some(f) = f_opt else { break }
+                let key_s = f.key_str()?
+                let vb = std.bytes.Bytes.new()
+                emit_canonical_cursor(f.value, sort_keys, mut vb)?
+                let vs = try { vb.to_str()? } catch { _ => "null" }
+                if !vals.contains(key_s) {
+                    keys.push(key_s.clone())
+                }
+                vals.insert(move key_s, move vs)
+            }
+            if sort_keys {
+                keys.sort()
+            }
+            let first = true
+            for key_s in keys {
+                if !first { out.push_byte(44u8) }
+                first = false
+                out.push_str(std.json.encode(key_s))
+                out.push_byte(58u8)
+                match vals.get_view(key_s) {
+                    .Some(vs) => out.push_str(vs),
+                    .None => out.push_str("null"),
+                }
+            }
+            out.push_byte(125u8)
+        }
+    }
+}
+
+pub fn format_json(raw: str, mode: str) -> JsonFormatResult {
+    if mode != "pretty" && mode != "minify" && mode != "sort" {
+        return JsonFormatResult { ok: false, output: "", error: "Unknown JSON format mode" }
+    }
+    if !validate_single_json_doc(raw) {
+        return JsonFormatResult { ok: false, output: "", error: "Invalid JSON syntax (or trailing content)" }
+    }
+    if mode == "pretty" {
+        let res: Option<str> = try { Option.Some(std.json.format_pretty(raw)?) } catch { _ => Option.None }
+        return match res {
+            .Some(s) => JsonFormatResult { ok: true, output: s, error: "" },
+            .None => JsonFormatResult { ok: false, output: "", error: "Invalid JSON syntax" },
+        }
+    }
+
+    let bytes = std.bytes.of_str(raw)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let out = std.bytes.Bytes.new()
+    let sort_flag = mode == "sort"
+    let ok_flag = try {
+        emit_canonical_cursor(c, sort_flag, mut out)?
+        true
+    } catch { _ => false }
+
+    if !ok_flag {
+        return JsonFormatResult { ok: false, output: "", error: "Invalid JSON syntax" }
+    }
+    let compact = try { out.to_str()? } catch { _ => "" }
+    if mode == "sort" {
+        let pretty = try { std.json.format_pretty(compact)? } catch { _ => compact.clone() }
+        return JsonFormatResult { ok: true, output: pretty, error: "" }
+    }
+    JsonFormatResult { ok: true, output: compact, error: "" }
+}
+
+priv fn raw_str_of(c: std.json.Cursor) -> str {
+    let b = std.bytes.Bytes.new()
+    let _ = try {
+        b.push_bytes(c.raw()?)
+        true
+    } catch { _ => false }
+    try { b.to_str()? } catch { _ => "" }
+}
+
+priv fn compact_preview_of(c: std.json.Cursor) -> str {
+    let out = std.bytes.Bytes.new()
+    let ok = try {
+        emit_canonical_cursor(c, false, mut out)?
+        true
+    } catch { _ => false }
+    if ok {
+        return try { out.to_str()? } catch { _ => raw_str_of(c) }
+    }
+    raw_str_of(c)
+}
+
+priv fn key_needs_brackets(k: str) -> bool {
+    if k.is_empty() { return true }
+    for i in 0u64..k.len() {
+        let b = k.byte(i)
+        if b == 46u8 || b == 91u8 || b == 93u8 || b == 32u8 || b == 9u8 || b == 34u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_plain_integer_str(s: str) -> bool {
+    if s.is_empty() { return false }
+    let start: u64 = if s.byte(0u64) == 45u8 { 1u64 } else { 0u64 }
+    if start >= s.len() { return false }
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn numbers_equal(a: std.json.Cursor, b: std.json.Cursor) -> bool {
+    let ra = raw_str_of(a)
+    let rb = raw_str_of(b)
+    if ra == rb { return true }
+    // Preserve exact 64-bit+ integer comparison (avoid f64 precision loss above 2^53!)
+    if is_plain_integer_str(ra) && is_plain_integer_str(rb) {
+        return ra == rb
+    }
+    let fa_opt: Option<f64> = try { Option.Some(a.as_f64()?) } catch { _ => Option.None }
+    let fb_opt: Option<f64> = try { Option.Some(b.as_f64()?) } catch { _ => Option.None }
+    match (fa_opt, fb_opt) {
+        (.Some(fa), .Some(fb)) => fa == fb,
+        _ => false,
+    }
+}
+
+priv fn diff_cursors(a: std.json.Cursor, b: std.json.Cursor, path: str, mut out: Vec<JsonDiffEntry>) fails { std.json.Bad } {
+    let ka = a.kind()?
+    let kb = b.kind()?
+    if ka != kb {
+        let d = std.bytes.Bytes.new()
+        d.push_str(compact_preview_of(a))
+        d.push_str(" -> ")
+        d.push_str(compact_preview_of(b))
+        let ds = try { d.to_str()? } catch { _ => "changed" }
+        out.push(JsonDiffEntry { kind: "chg", path: path.clone(), detail: ds })
+        return
+    }
+
+    match ka {
+        std.json.Kind.Object => {
+            let ca = a
+            let cb = b
+            let ma = Map.new<str, std.json.Cursor>()
+            let mb = Map.new<str, std.json.Cursor>()
+            let keys = Vec.new<str>()
+            let seen = Set.new<str>()
+            loop {
+                let fo = ca.next_field()?
+                let .Some(f) = fo else { break }
+                let ks = f.key_str()?
+                if seen.insert(ks.clone()) { keys.push(ks.clone()) }
+                ma.insert(move ks, f.value)
+            }
+            loop {
+                let fo = cb.next_field()?
+                let .Some(f) = fo else { break }
+                let ks = f.key_str()?
+                if seen.insert(ks.clone()) { keys.push(ks.clone()) }
+                mb.insert(move ks, f.value)
+            }
+            keys.sort()
+            for ks in keys {
+                let pb = std.bytes.Bytes.new()
+                pb.push_str(path)
+                if key_needs_brackets(ks) {
+                    pb.push_byte(91u8)
+                    pb.push_str(std.json.encode(ks))
+                    pb.push_byte(93u8)
+                } else {
+                    pb.push_byte(46u8)
+                    pb.push_str(ks)
+                }
+                let child_path = try { pb.to_str()? } catch { _ => ks.clone() }
+                let va = ma.get_view(ks)
+                let vb = mb.get_view(ks)
+                match (va, vb) {
+                    (.Some(xa), .Some(xb)) => diff_cursors(xa, xb, child_path, mut out)?,
+                    (.Some(xa), .None) => {
+                        out.push(JsonDiffEntry { kind: "rem", path: child_path, detail: compact_preview_of(xa) })
+                    }
+                    (.None, .Some(xb)) => {
+                        out.push(JsonDiffEntry { kind: "add", path: child_path, detail: compact_preview_of(xb) })
+                    }
+                    (.None, .None) => {}
+                }
+            }
+        }
+        std.json.Kind.Array => {
+            let ca = a
+            let cb = b
+            let va = Vec.new<std.json.Cursor>()
+            let vb = Vec.new<std.json.Cursor>()
+            loop {
+                let eo = ca.next_elem()?
+                let .Some(el) = eo else { break }
+                va.push(el)
+            }
+            loop {
+                let eo = cb.next_elem()?
+                let .Some(el) = eo else { break }
+                vb.push(el)
+            }
+            let max_len = if va.len() > vb.len() { va.len() } else { vb.len() }
+            for idx in 0u64..max_len {
+                let pb = std.bytes.Bytes.new()
+                pb.push_str(path)
+                pb.push_byte(91u8)
+                pb.push_u64(idx)
+                pb.push_byte(93u8)
+                let child_path = try { pb.to_str()? } catch { _ => path.clone() }
+                if idx < va.len() && idx < vb.len() {
+                    diff_cursors(va[idx], vb[idx], child_path, mut out)?
+                } else if idx < va.len() {
+                    out.push(JsonDiffEntry { kind: "rem", path: child_path, detail: compact_preview_of(va[idx]) })
+                } else {
+                    out.push(JsonDiffEntry { kind: "add", path: child_path, detail: compact_preview_of(vb[idx]) })
+                }
+            }
+        }
+        std.json.Kind.Str => {
+            let sa = a.as_str()?
+            let sb = b.as_str()?
+            if sa != sb {
+                let d = std.bytes.Bytes.new()
+                d.push_str(std.json.encode(sa))
+                d.push_str(" -> ")
+                d.push_str(std.json.encode(sb))
+                let ds = try { d.to_str()? } catch { _ => "changed" }
+                out.push(JsonDiffEntry { kind: "chg", path: path.clone(), detail: ds })
+            }
+        }
+        std.json.Kind.Number => {
+            if !numbers_equal(a, b) {
+                let d = std.bytes.Bytes.new()
+                d.push_str(raw_str_of(a))
+                d.push_str(" -> ")
+                d.push_str(raw_str_of(b))
+                let ds = try { d.to_str()? } catch { _ => "changed" }
+                out.push(JsonDiffEntry { kind: "chg", path: path.clone(), detail: ds })
+            }
+        }
+        _ => {
+            let ra = raw_str_of(a)
+            let rb = raw_str_of(b)
+            if ra != rb {
+                let d = std.bytes.Bytes.new()
+                d.push_str(ra)
+                d.push_str(" -> ")
+                d.push_str(rb)
+                let ds = try { d.to_str()? } catch { _ => "changed" }
+                out.push(JsonDiffEntry { kind: "chg", path: path.clone(), detail: ds })
+            }
+        }
+    }
+}
+
+pub fn diff_json_str(a_raw: str, b_raw: str) -> JsonDiffResult {
+    if a_raw.trim().is_empty() {
+        return JsonDiffResult { ok: false, diffs: Vec.new<JsonDiffEntry>(), error: "Payload A is empty" }
+    }
+    if b_raw.trim().is_empty() {
+        return JsonDiffResult { ok: false, diffs: Vec.new<JsonDiffEntry>(), error: "Payload B is empty" }
+    }
+    if !validate_single_json_doc(a_raw) {
+        return JsonDiffResult { ok: false, diffs: Vec.new<JsonDiffEntry>(), error: "Invalid JSON in Payload A" }
+    }
+    if !validate_single_json_doc(b_raw) {
+        return JsonDiffResult { ok: false, diffs: Vec.new<JsonDiffEntry>(), error: "Invalid JSON in Payload B" }
+    }
+    let ba = std.bytes.of_str(a_raw)
+    let bb = std.bytes.of_str(b_raw)
+    let ca = std.json.Cursor.new(ba.view_of())
+    let cb = std.json.Cursor.new(bb.view_of())
+    let diffs = Vec.new<JsonDiffEntry>()
+    let ok_flag = try {
+        diff_cursors(ca, cb, "$$", mut diffs)?
+        true
+    } catch { _ => false }
+    if !ok_flag {
+        return JsonDiffResult { ok: false, diffs: Vec.new<JsonDiffEntry>(), error: "Invalid JSON syntax" }
+    }
+    JsonDiffResult { ok: true, diffs, error: "" }
+}

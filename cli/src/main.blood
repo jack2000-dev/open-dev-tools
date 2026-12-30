@@ -1,0 +1,83 @@
+namespace odt_cli
+
+@derive(std.Json)
+priv struct SimpleReq {
+    tool: str,
+    action: str,
+    input: str,
+}
+
+priv fn read_stdin_str() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0u64 { break }
+    }
+    buf.to_str()?
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(10u8)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+priv fn emit_and_check(resp: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    write_line(resp)?
+    if resp.starts_with("{\"ok\":false") {
+        fail std.Malformed { at: 0u64 }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() || args[0u64] == "--help" || args[0u64] == "-h" {
+            write_line("{\"ok\":true,\"usage\":\"odt <version|eval|connstr|escape|scrub|jwt|k8s|json> [action] [--stdin]\"}")?
+            return
+        }
+
+        let cmd = args[0u64].clone()
+        if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            write_line(odt_core.eval_json("{\"tool\":\"version\"}"))?
+            return
+        }
+
+        if cmd == "eval" {
+            let payload = read_stdin_str()?
+            emit_and_check(odt_core.eval_json(payload))?
+            return
+        }
+
+        let action = if args.len() > 1u64 && !args[1u64].starts_with("-") {
+            args[1u64].clone()
+        } else {
+            ""
+        }
+
+        let input = read_stdin_str()?
+
+        if cmd == "connstr" && action == "redact" {
+            let res = odt_core.parse_connstr(input)
+            if !res.ok {
+                emit_and_check("{\"ok\":false,\"error\":\"Empty or invalid connection string\"}")?
+                return
+            }
+            let out_b = std.bytes.Bytes.new()
+            out_b.push_str("{\"ok\":true,\"redacted\":")
+            out_b.push_str(std.json.encode(res.outputs.redacted))
+            out_b.push_byte(125u8)
+            let s = out_b.to_str()?
+            write_line(s)?
+            return
+        }
+
+        let req_json = std.json.encode(SimpleReq {
+            tool: cmd,
+            action,
+            input,
+        })
+        emit_and_check(odt_core.eval_json(req_json))?
+    }
+}

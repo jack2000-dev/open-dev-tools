@@ -1,0 +1,266 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct EscapeResult {
+    pub ok: bool,
+    pub posix_shell: str,
+    pub docker_env: str,
+    pub single_line: str,
+    pub url_component: str,
+}
+
+@derive(std.Json)
+pub struct EnvDiffRow {
+    pub kind: str,
+    pub key: str,
+    pub value: str,
+    pub note: str,
+}
+
+@derive(std.Json)
+pub struct EnvDiffResult {
+    pub ok: bool,
+    pub issues: u64,
+    pub rows: Vec<EnvDiffRow>,
+}
+
+pub fn escape_all(raw: str) -> EscapeResult {
+    let posix_b = std.bytes.Bytes.new()
+    posix_b.push_byte(39u8)
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b == 39u8 {
+            posix_b.push_str("'\\''")
+        } else {
+            posix_b.push_byte(b)
+        }
+    }
+    posix_b.push_byte(39u8)
+    let posix_shell = try { posix_b.to_str()? } catch { _ => "" }
+
+    let docker_b = std.bytes.Bytes.new()
+    let single_b = std.bytes.Bytes.new()
+    docker_b.push_byte(34u8)
+    single_b.push_byte(34u8)
+    let n = raw.len()
+    for i in 0u64..n {
+        let b = raw.byte(i)
+        if b == 92u8 {
+            docker_b.push_str("\\\\")
+            single_b.push_str("\\\\")
+        } else if b == 34u8 {
+            docker_b.push_str("\\\"")
+            single_b.push_str("\\\"")
+        } else if b == 10u8 {
+            docker_b.push_str("\\n")
+            single_b.push_str("\\n")
+        } else if b == 9u8 {
+            docker_b.push_str("\\t")
+            single_b.push_str("\\t")
+        } else if b == 13u8 {
+            docker_b.push_str("\\r")
+            single_b.push_str("\\r")
+        } else if b == 36u8 {
+            docker_b.push_str("$$$$")
+            single_b.push_byte(36u8)
+        } else {
+            docker_b.push_byte(b)
+            single_b.push_byte(b)
+        }
+    }
+    docker_b.push_byte(34u8)
+    single_b.push_byte(34u8)
+
+    let docker_env = try { docker_b.to_str()? } catch { _ => "" }
+    let single_line = try { single_b.to_str()? } catch { _ => "" }
+    let url_component = encode_rfc3986(raw)
+
+    EscapeResult {
+        ok: true,
+        posix_shell,
+        docker_env,
+        single_line,
+        url_component,
+    }
+}
+
+priv fn strip_env_value_comment_and_quotes(raw_val: str) -> str {
+    let t = raw_val.trim()
+    if t.is_empty() { return "" }
+    let first = t.byte(0u64)
+    if first == 34u8 || first == 39u8 {
+        let out = std.bytes.Bytes.new()
+        let i: u64 = 1u64
+        while i < t.len() {
+            let b = t.byte(i)
+            if first == 34u8 && b == 92u8 && i + 1u64 < t.len() {
+                let nxt = t.byte(i + 1u64)
+                if nxt == 110u8 { out.push_byte(10u8) }
+                else if nxt == 114u8 { out.push_byte(13u8) }
+                else if nxt == 116u8 { out.push_byte(9u8) }
+                else if nxt == 92u8 { out.push_byte(92u8) }
+                else if nxt == 34u8 { out.push_byte(34u8) }
+                else { out.push_byte(nxt) }
+                i = i + 2u64
+                continue
+            }
+            if b == first { break }
+            out.push_byte(b)
+            i = i + 1u64
+        }
+        return try { out.to_str()? } catch { _ => t }
+    }
+    for i in 0u64..t.len() {
+        if t.byte(i) == 35u8 && (i == 0u64 || t.byte(i - 1u64) == 32u8 || t.byte(i - 1u64) == 9u8) {
+            return slice_bytes_str(t, 0u64, i).trim()
+        }
+    }
+    t
+}
+
+priv fn has_unclosed_quote(raw_val: str) -> Option<u8> {
+    let t = raw_val.trim()
+    if t.is_empty() { return Option.None }
+    let first = t.byte(0u64)
+    if first != 34u8 && first != 39u8 { return Option.None }
+    let i: u64 = 1u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if first == 34u8 && b == 92u8 && i + 1u64 < t.len() {
+            i = i + 2u64
+            continue
+        }
+        if b == first { return Option.None }
+        i = i + 1u64
+    }
+    Option.Some(first)
+}
+
+priv fn parse_env_with_dups(text: str) -> (Map<str, str>, Set<str>) {
+    let m = Map.new<str, str>()
+    let dups = Set.new<str>()
+    let lines = text.lines()
+    let idx: u64 = 0u64
+    while idx < lines.len() {
+        let t = lines[idx].trim()
+        idx = idx + 1u64
+        if t.is_empty() || t.starts_with("#") { continue }
+        if t.starts_with("export ") || t.starts_with("export\t") {
+            t = slice_bytes_str(t, 7u64, t.len()).trim()
+        }
+        let eq_opt: Option<u64> = try { Option.Some(t.find("=")?) } catch { _ => Option.None }
+        let .Some(eq) = eq_opt else { continue }
+        let k = slice_bytes_str(t, 0u64, eq).trim()
+        if k.is_empty() { continue }
+        let raw_rhs = slice_bytes_str(t, eq + 1u64, t.len())
+        let combined = raw_rhs.clone()
+        // Handle multiline quoted values (e.g., PEM private keys inside "...")
+        match has_unclosed_quote(raw_rhs) {
+            .Some(qch) => {
+                let buf = std.bytes.Bytes.new()
+                buf.push_str(raw_rhs)
+                while idx < lines.len() {
+                    let cont = lines[idx]
+                    idx = idx + 1u64
+                    buf.push_byte(10u8)
+                    buf.push_str(cont)
+                    // Check if closing quote appears in this line
+                    let closed = false
+                    let j: u64 = 0u64
+                    while j < cont.len() {
+                        let b = cont.byte(j)
+                        if qch == 34u8 && b == 92u8 && j + 1u64 < cont.len() {
+                            j = j + 2u64
+                            continue
+                        }
+                        if b == qch { closed = true; break }
+                        j = j + 1u64
+                    }
+                    if closed { break }
+                }
+                combined = try { buf.to_str()? } catch { _ => raw_rhs }
+            }
+            .None => {}
+        }
+        let v = strip_env_value_comment_and_quotes(combined)
+        if m.contains(k) {
+            let _ = dups.insert(k.clone())
+        }
+        m.insert(move k, move v)
+    }
+    (m, dups)
+}
+
+priv fn is_public_secret_leak(key: str, val: str) -> bool {
+    let ku = ascii_lower(key)
+    let is_pub = ku.starts_with("next_public_") || ku.starts_with("vite_") ||
+                 ku.starts_with("expo_public_") || ku.starts_with("react_app_") ||
+                 ku.starts_with("nuxt_public_") || ku.starts_with("public_") ||
+                 ku.starts_with("gatsby_") || ku.starts_with("vue_app_")
+    if !is_pub { return false }
+    let vt = val.trim()
+    if vt.is_empty() { return false }
+    let vl = ascii_lower(vt)
+    if vl == "changeme" || vl.starts_with("your_") || vl.starts_with("<") { return false }
+
+    // High-confidence secret value prefixes regardless of key name
+    if vl.contains("sk_live_") || vl.contains("sk_test_") || vl.contains("rk_live_") ||
+       vl.contains("whsec_") || vl.contains("sk-ant-") || vl.contains("sk-proj-") ||
+       vl.contains("ghp_") || vl.contains("github_pat_") || vl.contains("xoxb-") ||
+       vl.contains("akia") || vl.contains("asia") || vl.contains("-----begin ") {
+        return true
+    }
+
+    // Secret-like key name with non-empty value
+    let looks_secret_name = ku.contains("secret") || ku.contains("private") ||
+                            ku.contains("password") || ku.contains("passwd") || ku.contains("pwd") ||
+                            ku.contains("token") || ku.contains("dsn") ||
+                            ku.contains("api_key") || ku.contains("apikey") || ku.contains("client_secret")
+    looks_secret_name
+}
+
+pub fn diff_env(example_text: str, local_text: str) -> EnvDiffResult {
+    let (ex, _) = parse_env_with_dups(example_text)
+    let (loc, loc_dups) = parse_env_with_dups(local_text)
+
+    let all_keys = Vec.new<str>()
+    let seen = Set.new<str>()
+    for k in ex.keys_view() {
+        if seen.insert(k.clone()) { all_keys.push(k.clone()) }
+    }
+    for k in loc.keys_view() {
+        if seen.insert(k.clone()) { all_keys.push(k.clone()) }
+    }
+    all_keys.sort()
+
+    let rows = Vec.new<EnvDiffRow>()
+    let issues: u64 = 0u64
+    for k in all_keys {
+        let in_ex = ex.contains(k)
+        let in_loc = loc.contains(k)
+        let val: str = match loc.lookup(k) {
+            .Some(v) => v,
+            .None => "",
+        }
+        if in_loc && is_public_secret_leak(k, val) {
+            issues = issues + 1u64
+            rows.push(EnvDiffRow { kind: "leak", key: k.clone(), value: val, note: "Secret exposed in public bundle prefix" })
+        } else if in_ex && !in_loc {
+            issues = issues + 1u64
+            rows.push(EnvDiffRow { kind: "missing", key: k.clone(), value: "", note: "Missing in .env.local" })
+        } else if !in_ex && in_loc {
+            issues = issues + 1u64
+            rows.push(EnvDiffRow { kind: "extra", key: k.clone(), value: val, note: "Extra key (not in .env.example)" })
+        } else if in_loc && loc_dups.contains(k) {
+            issues = issues + 1u64
+            rows.push(EnvDiffRow { kind: "dup", key: k.clone(), value: val, note: "Duplicate key in .env.local" })
+        } else if in_loc && val.trim().is_empty() {
+            issues = issues + 1u64
+            rows.push(EnvDiffRow { kind: "empty", key: k.clone(), value: "", note: "Empty value in .env.local" })
+        } else {
+            rows.push(EnvDiffRow { kind: "ok", key: k.clone(), value: val, note: "Present" })
+        }
+    }
+
+    EnvDiffResult { ok: true, issues, rows }
+}

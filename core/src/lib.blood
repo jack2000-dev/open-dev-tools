@@ -1,0 +1,109 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct VersionResult {
+    pub ok: bool,
+    pub app_version: str,
+    pub schema_version: u64,
+    pub engine: str,
+}
+
+@derive(std.Json)
+pub struct ErrorResult {
+    pub ok: bool,
+    pub error: str,
+}
+
+@derive(std.Json)
+struct BuildConnReq {
+    scheme: str,
+    username: str,
+    password: str,
+    hosts: Vec<HostPort>,
+    database: str,
+    params: Vec<ParamItem>,
+}
+
+pub fn eval_json(req_str: str) -> str {
+    let bytes = std.bytes.of_str(req_str)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let tool = try { c.str_or("tool", "")? } catch { _ => "" }
+    let action = try { c.str_or("action", "")? } catch { _ => "" }
+
+    if tool == "version" {
+        return std.json.encode(VersionResult {
+            ok: true,
+            app_version: "1.0.0",
+            schema_version: 1u64,
+            engine: "blood-0.0.25",
+        })
+    }
+
+    if tool == "connstr" {
+        if action == "build" {
+            let decoded: Option<BuildConnReq> = try { Option.Some(std.json.decode<BuildConnReq>(req_str)?) } catch { _ => Option.None }
+            return match decoded {
+                .Some(b) => std.json.encode(build_from_fields(b.scheme, b.username, b.password, b.hosts, b.database, b.params)),
+                .None => std.json.encode(ErrorResult { ok: false, error: "Invalid connstr build payload" }),
+            }
+        }
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        if action == "fix" {
+            return std.json.encode(fix_connstr(input))
+        }
+        return std.json.encode(parse_connstr(input))
+    }
+
+    if tool == "escape" {
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        return std.json.encode(escape_all(input))
+    }
+
+    if tool == "env_diff" {
+        let ex = try { c.str_or("example", "")? } catch { _ => "" }
+        let loc = try { c.str_or("local", "")? } catch { _ => "" }
+        return std.json.encode(diff_env(ex, loc))
+    }
+
+    if tool == "scrub" {
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        return std.json.encode(scrub_text(input))
+    }
+
+    if tool == "auth" || tool == "jwt" {
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        return std.json.encode(inspect_auth(input))
+    }
+
+    if tool == "k8s" {
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        let mode = if action.is_empty() { "decode" } else { action }
+        return std.json.encode(transform_k8s_secret(input, mode))
+    }
+
+    if tool == "json" {
+        if action == "diff" {
+            let a = try { c.str_or("a", "")? } catch { _ => "" }
+            let b = try { c.str_or("b", "")? } catch { _ => "" }
+            return std.json.encode(diff_json_str(a, b))
+        }
+        let input = try { c.str_or("input", "")? } catch { _ => "" }
+        let mode = if action.is_empty() { "pretty" } else { action }
+        return std.json.encode(format_json(input, mode))
+    }
+
+    std.json.encode(ErrorResult { ok: false, error: "Unknown tool" })
+}
+
+@export("odt_eval")
+pub fn odt_eval(req: [u8], mut out: [u8]) -> u64 {
+    let req_str = try { std.text.from_utf8_slice(req)? } catch { _ => "" }
+    let resp = eval_json(req_str)
+    let resp_len = resp.len()
+    if resp_len <= out.len() {
+        for i in 0u64..resp_len {
+            out[i] = resp.byte(i)
+        }
+    }
+    resp_len
+}

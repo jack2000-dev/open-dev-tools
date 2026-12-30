@@ -1,0 +1,301 @@
+namespace odt_core
+
+@derive(std.Json)
+priv struct BasicCreds {
+    username: str,
+    password: str,
+}
+
+@derive(std.Json)
+pub struct AuthResult {
+    pub ok: bool,
+    pub scheme: str,
+    pub left_title: str,
+    pub right_title: str,
+    pub left_json: str,
+    pub right_json: str,
+    pub redacted_json: str,
+    pub status: str,
+    pub is_error: bool,
+    pub exp_epoch: i64,
+    pub has_exp: bool,
+}
+
+priv fn b64_enc_char(v: u8) -> u8 {
+    if v < 26u8 { return 65u8 + v }
+    if v < 52u8 { return 97u8 + (v - 26u8) }
+    if v < 62u8 { return 48u8 + (v - 52u8) }
+    if v == 62u8 { return 43u8 }
+    47u8
+}
+
+priv fn b64_dec_val(b: u8) -> Option<u8> {
+    if b >= 65u8 && b <= 90u8 { return Option.Some(b - 65u8) }
+    if b >= 97u8 && b <= 122u8 { return Option.Some(b - 97u8 + 26u8) }
+    if b >= 48u8 && b <= 57u8 { return Option.Some(b - 48u8 + 52u8) }
+    if b == 43u8 || b == 45u8 { return Option.Some(62u8) }
+    if b == 47u8 || b == 95u8 { return Option.Some(63u8) }
+    Option.None
+}
+
+pub fn base64_encode(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = data.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = data[i].to_u64()
+        let has1 = i + 1u64 < n
+        let has2 = i + 2u64 < n
+        let b1 = if has1 { data[i + 1u64].to_u64() } else { 0u64 }
+        let b2 = if has2 { data[i + 2u64].to_u64() } else { 0u64 }
+        let triple = (b0 * 65536u64) + (b1 * 256u64) + b2
+
+        out.push_byte(b64_enc_char(((triple / 262144u64) % 64u64).to_u8()))
+        out.push_byte(b64_enc_char(((triple / 4096u64) % 64u64).to_u8()))
+        if has1 {
+            out.push_byte(b64_enc_char(((triple / 64u64) % 64u64).to_u8()))
+        } else {
+            out.push_byte(61u8)
+        }
+        if has2 {
+            out.push_byte(b64_enc_char((triple % 64u64).to_u8()))
+        } else {
+            out.push_byte(61u8)
+        }
+        i = i + 3u64
+    }
+    try { out.to_str()? } catch { _ => "" }
+}
+
+pub fn base64_decode(input: str) -> Vec<u8> fails { std.Malformed } {
+    let vals = Vec.new<u8>()
+    for i in 0u64..input.len() {
+        let b = input.byte(i)
+        if b == 61u8 || b == 32u8 || b == 10u8 || b == 13u8 || b == 9u8 { continue }
+        let .Some(v) = b64_dec_val(b) else {
+            fail std.Malformed { at: i }
+        }
+        vals.push(v)
+    }
+    let out = Vec.new<u8>()
+    let n = vals.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i + 1u64 >= n { fail std.Malformed { at: i } }
+        let v0 = vals[i].to_u64()
+        let v1 = vals[i + 1u64].to_u64()
+        out.push((((v0 * 4u64) + (v1 / 16u64)) % 256u64).to_u8())
+        if i + 2u64 < n {
+            let v2 = vals[i + 2u64].to_u64()
+            out.push((((v1 * 16u64) + (v2 / 4u64)) % 256u64).to_u8())
+            if i + 3u64 < n {
+                let v3 = vals[i + 3u64].to_u64()
+                out.push((((v2 * 64u64) + v3) % 256u64).to_u8())
+            }
+        }
+        i = i + 4u64
+    }
+    out
+}
+
+priv fn is_sensitive_claim(k: str) -> bool {
+    let kl = ascii_lower(k)
+    kl == "email" || kl == "sub" || kl == "phone" || kl == "phone_number" ||
+    kl == "name" || kl == "given_name" || kl == "family_name" ||
+    kl == "preferred_username" || kl == "username" || kl == "nickname" ||
+    kl == "jti" || kl == "sid" || kl == "session_id" || kl == "user_id" || kl == "uid" ||
+    kl == "upn" || kl == "ip" || kl == "address" ||
+    kl == "api_key" || kl == "secret" || kl == "client_secret" ||
+    kl == "token" || kl == "access_token" || kl == "refresh_token" || kl == "id_token" ||
+    kl == "password"
+}
+
+priv fn redact_json_cursor(c: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let k = c.kind()?
+    match k {
+        std.json.Kind.Object => {
+            out.push_byte(123u8)
+            let cur = c
+            let first = true
+            loop {
+                let f_opt = cur.next_field()?
+                let .Some(f) = f_opt else { break }
+                let key_s = f.key_str()?
+                if !first { out.push_byte(44u8) }
+                first = false
+                out.push_str(std.json.encode(key_s))
+                out.push_byte(58u8)
+                if is_sensitive_claim(key_s) {
+                    out.push_str("\"<REDACTED>\"")
+                } else {
+                    redact_json_cursor(f.value, mut out)?
+                }
+            }
+            out.push_byte(125u8)
+        }
+        std.json.Kind.Array => {
+            out.push_byte(91u8)
+            let cur = c
+            let first = true
+            loop {
+                let e_opt = cur.next_elem()?
+                let .Some(el) = e_opt else { break }
+                if !first { out.push_byte(44u8) }
+                first = false
+                redact_json_cursor(el, mut out)?
+            }
+            out.push_byte(93u8)
+        }
+        _ => out.push_bytes(c.raw()?),
+    }
+}
+
+priv fn redact_jwt_payload(payload_raw: str) -> str {
+    let bytes = std.bytes.of_str(payload_raw)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let out = std.bytes.Bytes.new()
+    let ok = try {
+        redact_json_cursor(c, mut out)?
+        true
+    } catch { _ => false }
+    if !ok { return payload_raw.clone() }
+    let compact = try { out.to_str()? } catch { _ => payload_raw.clone() }
+    try { std.json.format_pretty(compact)? } catch { _ => compact }
+}
+
+priv fn is_json_object(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let k: Option<std.json.Kind> = try { Option.Some(c.kind()?) } catch { _ => Option.None }
+    match k {
+        .Some(std.json.Kind.Object) => true,
+        _ => false,
+    }
+}
+
+pub fn inspect_auth(raw: str) -> AuthResult {
+    let t = raw.trim()
+    // Strip optional outer quotes from curl/JSON pastes
+    if t.len() >= 2u64 {
+        let fb = t.byte(0u64)
+        let lb = t.byte(t.len() - 1u64)
+        if (fb == 34u8 && lb == 34u8) || (fb == 39u8 && lb == 39u8) {
+            t = slice_bytes_str(t, 1u64, t.len() - 1u64).trim()
+        }
+    }
+    let tl = ascii_lower(t)
+    if tl.starts_with("authorization:") {
+        t = slice_bytes_str(t, 14u64, t.len()).trim()
+        tl = ascii_lower(t)
+    }
+
+    // HTTP Basic Auth
+    if tl.starts_with("basic ") || tl.starts_with("basic\t") {
+        let b64 = slice_bytes_str(t, 6u64, t.len()).trim()
+        let decoded_res = try {
+            let bytes = base64_decode(b64)?
+            std.text.from_utf8(bytes)?
+        } catch { _ => "" }
+        if decoded_res.is_empty() && !b64.is_empty() {
+            return AuthResult {
+                ok: false, scheme: "basic", left_title: "Scheme", right_title: "Error",
+                left_json: "{\"scheme\":\"HTTP Basic\"}", right_json: "Invalid Base64 payload",
+                redacted_json: "Invalid Base64 payload", status: "Invalid Base64", is_error: true,
+                exp_epoch: 0i64, has_exp: false,
+            }
+        }
+        let colon: Option<u64> = try { Option.Some(decoded_res.find(":")?) } catch { _ => Option.None }
+        let u = match colon { .Some(ci) => slice_bytes_str(decoded_res, 0u64, ci), .None => decoded_res.clone() }
+        let pw = match colon { .Some(ci) => slice_bytes_str(decoded_res, ci + 1u64, decoded_res.len()), .None => "" }
+
+        let right_raw = std.json.encode(BasicCreds { username: u.clone(), password: pw })
+        let right_pretty = try { std.json.format_pretty(right_raw)? } catch { _ => right_raw.clone() }
+        // Redact both username (often API key or email) and password in redacted_json
+        let red_raw = std.json.encode(BasicCreds { username: "<REDACTED>", password: "<REDACTED>" })
+        let red_pretty = try { std.json.format_pretty(red_raw)? } catch { _ => red_raw }
+
+        return AuthResult {
+            ok: true, scheme: "basic", left_title: "Scheme", right_title: "Decoded Credentials",
+            left_json: "{\n  \"scheme\": \"HTTP Basic\"\n}", right_json: right_pretty,
+            redacted_json: red_pretty, status: "HTTP Basic decoded offline", is_error: false,
+            exp_epoch: 0i64, has_exp: false,
+        }
+    }
+
+    // Bearer JWT (or raw JWT)
+    let token = if tl.starts_with("bearer ") || tl.starts_with("bearer\t") {
+        slice_bytes_str(t, 7u64, t.len()).trim()
+    } else {
+        t
+    }
+    let parts = token.split(".")
+    if parts.len() != 3u64 {
+        return AuthResult {
+            ok: false, scheme: "jwt", left_title: "Header", right_title: "Payload Claims",
+            left_json: "", right_json: "", redacted_json: "",
+            status: "Expected 3-part JWT (header.payload.signature) or Basic <base64>", is_error: true,
+            exp_epoch: 0i64, has_exp: false,
+        }
+    }
+
+    let hdr_str = try {
+        let b = base64_decode(parts[0u64])?
+        std.text.from_utf8(b)?
+    } catch { _ => "" }
+    let pay_str = try {
+        let b = base64_decode(parts[1u64])?
+        std.text.from_utf8(b)?
+    } catch { _ => "" }
+
+    if hdr_str.is_empty() || pay_str.is_empty() || !is_json_object(hdr_str) || !is_json_object(pay_str) {
+        return AuthResult {
+            ok: false, scheme: "jwt", left_title: "Header", right_title: "Payload Claims",
+            left_json: "", right_json: "", redacted_json: "",
+            status: "JWT header and payload must be valid JSON objects", is_error: true,
+            exp_epoch: 0i64, has_exp: false,
+        }
+    }
+
+    let hdr_pretty = try { std.json.format_pretty(hdr_str)? } catch { _ => hdr_str.clone() }
+    let pay_pretty = try { std.json.format_pretty(pay_str)? } catch { _ => pay_str.clone() }
+    let red_pretty = redact_jwt_payload(pay_str)
+
+    let hc = std.json.Cursor.new(std.bytes.of_str(hdr_str).view_of())
+    let alg = try { hc.str_or("alg", "")? } catch { _ => "" }
+
+    let pc = std.json.Cursor.new(std.bytes.of_str(pay_str).view_of())
+    let exp_i: Option<i64> = try { pc.opt_i64("exp")? } catch { _ => Option.None }
+    let exp_f: Option<f64> = if exp_i.is_none() {
+        try { pc.opt_f64("exp")? } catch { _ => Option.None }
+    } else {
+        Option.None
+    }
+    let has_exp = exp_i.is_some() || exp_f.is_some()
+    let exp_epoch = match exp_i {
+        .Some(v) => v,
+        .None => match exp_f { .Some(fv) => fv.to_i64(), .None => 0i64 },
+    }
+
+    let status = if ascii_lower(alg) == "none" {
+        "Warning: alg is \"none\" (unsigned JWT)"
+    } else if !has_exp {
+        "Decoded offline (no exp claim)"
+    } else {
+        "Decoded offline"
+    }
+    let is_err = ascii_lower(alg) == "none"
+
+    AuthResult {
+        ok: true,
+        scheme: "jwt",
+        left_title: "Header",
+        right_title: "Payload Claims",
+        left_json: hdr_pretty,
+        right_json: pay_pretty,
+        redacted_json: red_pretty,
+        status,
+        is_error: is_err,
+        exp_epoch,
+        has_exp,
+    }
+}

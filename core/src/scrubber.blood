@@ -1,0 +1,383 @@
+namespace odt_core
+
+@derive(std.Json)
+pub struct ScrubFinding {
+    pub token: str,
+    pub kind: str,
+    pub rule: str,
+    pub preview: str,
+}
+
+@derive(std.Json)
+pub struct ScrubResult {
+    pub ok: bool,
+    pub scrubbed: str,
+    pub findings: Vec<ScrubFinding>,
+}
+
+priv fn is_alnum(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_token_char(b: u8) -> bool {
+    is_alnum(b) || b == 95u8 || b == 45u8 || b == 46u8 || b == 43u8 || b == 47u8 || b == 61u8
+}
+
+priv fn is_key_token_char(b: u8) -> bool {
+    is_alnum(b) || b == 95u8 || b == 45u8
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    is_alnum(b) || b == 95u8 || b == 45u8
+}
+
+priv fn make_preview(val: str) -> str {
+    if val.len() <= 8u64 { return "••••" }
+    let head_end = val.floor_char_boundary(4u64)
+    let tail_start = val.floor_char_boundary(val.len() - 2u64)
+    if head_end == 0u64 || tail_start <= head_end { return "••••" }
+    let b = std.bytes.Bytes.new()
+    b.push_str(slice_bytes_str(val, 0u64, head_end))
+    b.push_str("••••")
+    b.push_str(slice_bytes_str(val, tail_start, val.len()))
+    try { b.to_str()? } catch { _ => "••••" }
+}
+
+priv fn starts_at_ci(s: str, pos: u64, pat_lower: str) -> bool {
+    if pos + pat_lower.len() > s.len() { return false }
+    for i in 0u64..pat_lower.len() {
+        let b = s.byte(pos + i)
+        let bl = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        if bl != pat_lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn starts_at(s: str, pos: u64, pat: str) -> bool {
+    if pos + pat.len() > s.len() { return false }
+    for i in 0u64..pat.len() {
+        if s.byte(pos + i) != pat.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_word_boundary_left(s: str, pos: u64) -> bool {
+    if pos == 0u64 { return true }
+    let prev = s.byte(pos - 1u64)
+    !is_alnum(prev) && prev != 95u8
+}
+
+priv fn is_secret_key_name(key_lower: str) -> bool {
+    if key_lower.is_empty() { return false }
+    key_lower == "password" || key_lower.ends_with("_password") || key_lower.ends_with("-password") ||
+    key_lower == "passwd" || key_lower.ends_with("_passwd") ||
+    key_lower == "secret" || key_lower.ends_with("_secret") || key_lower.ends_with("-secret") ||
+    key_lower == "api_key" || key_lower.ends_with("_api_key") ||
+    key_lower == "apikey" || key_lower.ends_with("_apikey") ||
+    key_lower == "access_token" || key_lower.ends_with("_access_token") ||
+    key_lower == "auth_token" || key_lower.ends_with("_auth_token") ||
+    key_lower == "refresh_token" || key_lower.ends_with("_refresh_token") ||
+    key_lower == "private_key" || key_lower.ends_with("_private_key") ||
+    key_lower == "secret_access_key" || key_lower.ends_with("_secret_access_key") ||
+    key_lower == "client_secret" || key_lower.ends_with("_client_secret") ||
+    key_lower == "webhook_secret" || key_lower.ends_with("_webhook_secret") ||
+    key_lower == "token" || key_lower.ends_with("_token") || key_lower.ends_with("-token") ||
+    key_lower == "x-api-key" || key_lower == "x-auth-token"
+}
+
+priv fn has_any_digit(s: str) -> bool {
+    for i in 0u64..s.len() {
+        if is_digit(s.byte(i)) { return true }
+    }
+    false
+}
+
+priv fn next_token(
+    mut seen: Map<str, str>,
+    mut counts: Map<str, u64>,
+    mut findings: Vec<ScrubFinding>,
+    kind: str,
+    rule: str,
+    val: str,
+) -> str {
+    match seen.lookup(val) {
+        .Some(existing) => existing,
+        .None => {
+            let c = match counts.lookup(kind) { .Some(v) => v + 1u64, .None => 1u64 }
+            counts.insert(kind.clone(), c)
+            let tb = std.bytes.Bytes.new()
+            tb.push_byte(60u8)
+            tb.push_str(kind)
+            tb.push_byte(95u8)
+            tb.push_u64(c)
+            tb.push_byte(62u8)
+            let t_str = try { tb.to_str()? } catch { _ => "<SECRET>" }
+            seen.insert(val.clone(), t_str.clone())
+            findings.push(ScrubFinding { token: t_str.clone(), kind: kind.clone(), rule: rule.clone(), preview: make_preview(val) })
+            t_str
+        }
+    }
+}
+
+pub fn scrub_text(raw: str) -> ScrubResult {
+    let out = std.bytes.Bytes.new()
+    let findings = Vec.new<ScrubFinding>()
+    let seen = Map.new<str, str>()
+    let counts = Map.new<str, u64>()
+
+    let n = raw.len()
+    let i: u64 = 0u64
+
+    while i < n {
+        // 0. PEM Private Key block (multiline)
+        if starts_at(raw, i, "-----BEGIN ") {
+            let hdr_end = i + 11u64
+            while hdr_end < n && raw.byte(hdr_end) != 10u8 && hdr_end < i + 80u64 {
+                hdr_end = hdr_end + 1u64
+            }
+            let hdr = slice_bytes_str(raw, i, hdr_end)
+            if hdr.contains("PRIVATE KEY-----") {
+                let tail = slice_bytes_str(raw, hdr_end, n)
+                let end_marker: Option<u64> = try { Option.Some(tail.find("PRIVATE KEY-----")?) } catch { _ => Option.None }
+                match end_marker {
+                    .Some(rel_end) => {
+                        let block_end = hdr_end + rel_end + 16u64
+                        let pem_val = slice_bytes_str(raw, i, block_end)
+                        let tok = next_token(mut seen, mut counts, mut findings, "PRIVATE_KEY", "pem-private-key", pem_val)
+                        out.push_str(tok)
+                        i = block_end
+                        continue
+                    }
+                    .None => {}
+                }
+            }
+        }
+
+        // 1. URI password (stops at '/', '?', '#', whitespace, quotes so paths with @ never corrupt!)
+        let matched_uri = false
+        let uri_schemes = [
+            "postgres://", "postgresql://", "mysql://", "mariadb://",
+            "mongodb://", "mongodb+srv://", "redis://", "rediss://",
+            "amqp://", "amqps://", "http://", "https://"
+        ]
+        if is_word_boundary_left(raw, i) {
+            for sc in uri_schemes {
+                if starts_at_ci(raw, i, sc) {
+                    let auth_start = i + sc.len()
+                    let seg_end = auth_start
+                    while seg_end < n {
+                        let b = raw.byte(seg_end)
+                        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 34u8 || b == 39u8 || b == 47u8 || b == 63u8 || b == 35u8 { break }
+                        seg_end = seg_end + 1u64
+                    }
+                    let colon_pos: Option<u64> = Option.None
+                    let at_pos: Option<u64> = Option.None
+                    for j in auth_start..seg_end {
+                        let b = raw.byte(j)
+                        if b == 58u8 && colon_pos.is_none() { colon_pos = Option.Some(j) }
+                        if b == 64u8 { at_pos = Option.Some(j) }
+                    }
+                    match (colon_pos, at_pos) {
+                        (.Some(cp), .Some(ap)) if cp + 1u64 < ap => {
+                            let pw = slice_bytes_str(raw, cp + 1u64, ap)
+                            let tok = next_token(mut seen, mut counts, mut findings, "DB_PASS", "uri-password", pw)
+                            out.push_str(slice_bytes_str(raw, i, cp + 1u64))
+                            out.push_str(tok)
+                            out.push_byte(64u8)
+                            i = ap + 1u64
+                            matched_uri = true
+                            break
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if matched_uri { continue }
+
+        // 2. Authorization: Basic / Bearer / Token headers
+        if is_word_boundary_left(raw, i) && starts_at_ci(raw, i, "authorization:") {
+            let p = i + 14u64
+            while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
+            let auth_kind = ""
+            let auth_rule = ""
+            let val_start = p
+            if starts_at_ci(raw, p, "basic ") {
+                auth_kind = "BASIC_AUTH"; auth_rule = "http-basic-auth"; val_start = p + 6u64
+            } else if starts_at_ci(raw, p, "bearer ") {
+                auth_kind = "BEARER_TOKEN"; auth_rule = "http-bearer-token"; val_start = p + 7u64
+            } else if starts_at_ci(raw, p, "token ") {
+                auth_kind = "API_TOKEN"; auth_rule = "http-token-auth"; val_start = p + 6u64
+            }
+            if !auth_kind.is_empty() {
+                while val_start < n && raw.byte(val_start) == 32u8 { val_start = val_start + 1u64 }
+                let val_end = val_start
+                while val_end < n && is_token_char(raw.byte(val_end)) { val_end = val_end + 1u64 }
+                while val_end > val_start && raw.byte(val_end - 1u64) == 46u8 { val_end = val_end - 1u64 }
+                if val_end > val_start + 6u64 {
+                    let secret_val = slice_bytes_str(raw, val_start, val_end)
+                    let is_jwt = secret_val.starts_with("eyJ") && secret_val.contains(".eyJ")
+                    let final_kind = if is_jwt { "JWT" } else { auth_kind }
+                    let final_rule = if is_jwt { "jwt-bearer" } else { auth_rule }
+                    let tok = next_token(mut seen, mut counts, mut findings, final_kind, final_rule, secret_val)
+                    out.push_str(slice_bytes_str(raw, i, val_start))
+                    out.push_str(tok)
+                    i = val_end
+                    continue
+                }
+            }
+        }
+
+        // 3. JSON secret fields ("password": "...", "token": "...", "api_key": "...")
+        if raw.byte(i) == 34u8 {
+            let k_end = i + 1u64
+            while k_end < n && is_ident_char(raw.byte(k_end)) { k_end = k_end + 1u64 }
+            if k_end > i + 1u64 && k_end < n && raw.byte(k_end) == 34u8 {
+                let k_low = ascii_lower(slice_bytes_str(raw, i + 1u64, k_end))
+                if is_secret_key_name(k_low) {
+                    let p = k_end + 1u64
+                    while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
+                    if p < n && raw.byte(p) == 58u8 {
+                        p = p + 1u64
+                        while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
+                        if p < n && raw.byte(p) == 34u8 {
+                            let v_start = p + 1u64
+                            let v_end = v_start
+                            while v_end < n {
+                                let vb = raw.byte(v_end)
+                                if vb == 92u8 && v_end + 1u64 < n { v_end = v_end + 2u64; continue }
+                                if vb == 34u8 || vb == 10u8 || vb == 13u8 { break }
+                                v_end = v_end + 1u64
+                            }
+                            if v_end > v_start + 5u64 && v_end < n && raw.byte(v_end) == 34u8 {
+                                let cand = slice_bytes_str(raw, v_start, v_end)
+                                if !cand.starts_with("<") {
+                                    let tok = next_token(mut seen, mut counts, mut findings, "SECRET", "json-secret-field", cand)
+                                    out.push_str(slice_bytes_str(raw, i, v_start))
+                                    out.push_str(tok)
+                                    out.push_byte(34u8)
+                                    i = v_end + 1u64
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Prefixed env/header KEY=value or X-API-Key: value (supports quoted & unquoted values!)
+        if is_word_boundary_left(raw, i) && is_alnum(raw.byte(i)) {
+            let k_end = i
+            while k_end < n && is_ident_char(raw.byte(k_end)) { k_end = k_end + 1u64 }
+            if k_end > i && k_end < n && (raw.byte(k_end) == 61u8 || raw.byte(k_end) == 58u8) {
+                let sep = raw.byte(k_end)
+                let k_low = ascii_lower(slice_bytes_str(raw, i, k_end))
+                if is_secret_key_name(k_low) {
+                    let p = k_end + 1u64
+                    if sep == 58u8 {
+                        while p < n && (raw.byte(p) == 32u8 || raw.byte(p) == 9u8) { p = p + 1u64 }
+                    }
+                    let quote_b: u8 = 0u8
+                    if p < n && (raw.byte(p) == 34u8 || raw.byte(p) == 39u8) {
+                        quote_b = raw.byte(p)
+                        p = p + 1u64
+                    }
+                    let val_start = p
+                    let val_end = val_start
+                    while val_end < n {
+                        let b = raw.byte(val_end)
+                        if quote_b != 0u8 {
+                            if b == quote_b || b == 10u8 || b == 13u8 { break }
+                        } else {
+                            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 ||
+                               b == 34u8 || b == 39u8 || b == 59u8 || b == 38u8 ||
+                               b == 44u8 || b == 125u8 || b == 41u8 { break }
+                        }
+                        val_end = val_end + 1u64
+                    }
+                    let cand = slice_bytes_str(raw, val_start, val_end)
+                    if cand.len() >= 6u64 && !cand.starts_with("<") {
+                        // Prefer specific provider rule when value matches a known token prefix
+                        let tok = next_token(mut seen, mut counts, mut findings, "SECRET", "generic-kv-secret", cand)
+                        out.push_str(slice_bytes_str(raw, i, val_start))
+                        out.push_str(tok)
+                        if quote_b != 0u8 && val_end < n && raw.byte(val_end) == quote_b {
+                            out.push_byte(quote_b)
+                            i = val_end + 1u64
+                        } else {
+                            i = val_end
+                        }
+                        continue
+                    }
+                }
+            }
+        }
+
+        // 5. Prefix-based provider tokens (strict left word boundary!)
+        if is_word_boundary_left(raw, i) {
+            let prefix_kind = ""
+            let prefix_rule = ""
+            let min_len: u64 = 0u64
+            let allow_dots = false
+            let require_digit = false
+
+            if starts_at(raw, i, "sk_live_") || starts_at(raw, i, "sk_test_") || starts_at(raw, i, "rk_live_") || starts_at(raw, i, "rk_test_") || starts_at(raw, i, "whsec_") {
+                prefix_kind = "STRIPE_KEY"; prefix_rule = "stripe-token"; min_len = 16u64
+            } else if starts_at(raw, i, "github_pat_") || starts_at(raw, i, "ghp_") || starts_at(raw, i, "gho_") || starts_at(raw, i, "ghu_") || starts_at(raw, i, "ghs_") || starts_at(raw, i, "ghr_") {
+                prefix_kind = "GITHUB_PAT"; prefix_rule = "github-pat"; min_len = 20u64
+            } else if starts_at(raw, i, "AKIA") || starts_at(raw, i, "ASIA") {
+                prefix_kind = "AWS_KEY"; prefix_rule = "aws-access-key"; min_len = 20u64
+            } else if starts_at(raw, i, "sk-ant-") {
+                prefix_kind = "ANTHROPIC_KEY"; prefix_rule = "anthropic-api-key"; min_len = 20u64
+            } else if starts_at(raw, i, "sk-proj-") || starts_at(raw, i, "sk-svcacct-") || starts_at(raw, i, "sk-admin-") {
+                prefix_kind = "API_KEY"; prefix_rule = "openai-api-key"; min_len = 24u64
+            } else if starts_at(raw, i, "sk-") {
+                prefix_kind = "API_KEY"; prefix_rule = "openai-api-key"; min_len = 24u64; require_digit = true
+            } else if starts_at(raw, i, "xoxb-") || starts_at(raw, i, "xoxp-") || starts_at(raw, i, "xoxa-") || starts_at(raw, i, "xoxr-") || starts_at(raw, i, "xapp-") {
+                prefix_kind = "SLACK_TOKEN"; prefix_rule = "slack-token"; min_len = 20u64
+            } else if starts_at(raw, i, "AIza") {
+                prefix_kind = "GCP_KEY"; prefix_rule = "google-api-key"; min_len = 30u64
+            } else if starts_at(raw, i, "glpat-") {
+                prefix_kind = "GITLAB_PAT"; prefix_rule = "gitlab-pat"; min_len = 20u64
+            } else if starts_at(raw, i, "npm_") {
+                prefix_kind = "NPM_TOKEN"; prefix_rule = "npm-token"; min_len = 24u64
+            } else if starts_at(raw, i, "pypi-") {
+                prefix_kind = "PYPI_TOKEN"; prefix_rule = "pypi-token"; min_len = 30u64
+            } else if starts_at(raw, i, "SG.") {
+                prefix_kind = "SENDGRID_KEY"; prefix_rule = "sendgrid-api-key"; min_len = 30u64; allow_dots = true
+            } else if starts_at(raw, i, "eyJ") {
+                prefix_kind = "JWT"; prefix_rule = "jwt-bearer"; min_len = 30u64; allow_dots = true
+            }
+
+            if !prefix_kind.is_empty() {
+                let end_p = i
+                while end_p < n && (if allow_dots { is_token_char(raw.byte(end_p)) } else { is_key_token_char(raw.byte(end_p)) }) {
+                    end_p = end_p + 1u64
+                }
+                while end_p > i && raw.byte(end_p - 1u64) == 46u8 {
+                    end_p = end_p - 1u64
+                }
+                let cand = slice_bytes_str(raw, i, end_p)
+                let no_extra_hyphens = !require_digit || (!slice_bytes_str(cand, 3u64, cand.len()).contains("-") && has_any_digit(cand))
+                let valid_match = cand.len() >= min_len && no_extra_hyphens && (prefix_kind != "JWT" || cand.contains(".eyJ"))
+                if valid_match {
+                    let tok = next_token(mut seen, mut counts, mut findings, prefix_kind, prefix_rule, cand)
+                    out.push_str(tok)
+                    i = end_p
+                    continue
+                }
+            }
+        }
+
+        out.push_byte(raw.byte(i))
+        i = i + 1u64
+    }
+
+    let scrubbed = try { out.to_str()? } catch { _ => raw.clone() }
+    ScrubResult { ok: true, scrubbed, findings }
+}

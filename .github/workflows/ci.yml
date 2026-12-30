@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS arm64)
+    runs-on: macos-15
+    env:
+      BLOOD_VERSION: "0.0.25"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('workspace.blood') }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+
+      - name: Add Blood to PATH
+        run: |
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Build native app, CLI & run Blood tests
+        run: ./scripts/build-app.sh
+
+      - name: Run end-to-end CLI real-usage tests
+        run: ./scripts/test-real-usage.sh
+
+      - name: Validate Homebrew Cask, plist & shell scripts
+        run: |
+          ruby -c packaging/homebrew/open-dev-tools.rb
+          plutil -lint dist/OpenDevTools.app/Contents/Info.plist
+          bash -n scripts/*.sh integrations/raycast/scripts/*.sh
+
+      - name: Smoke-test Raycast Script Commands (clipboard-safe)
+        env:
+          ODT_BIN: ${{ github.workspace }}/dist/OpenDevTools.app/Contents/MacOS/odt
+        run: |
+          ODT_TEST_INPUT="postgres://prod_admin:p@ss#99%raw@db.internal:5432/app?connect_timeout=10" \
+            ./integrations/raycast/scripts/odt-fix-connstr.sh
+          ODT_TEST_INPUT='DB_PASSWORD="s3cr3t!" github_pat_11ABCDEFG0123456789_abcdefghij' \
+            ./integrations/raycast/scripts/odt-scrub-clipboard.sh
+          ODT_TEST_INPUT="Authorization: Basic dXNlcjpwYXNz" \
+            ./integrations/raycast/scripts/odt-decode-jwt.sh
+          ODT_TEST_INPUT=$'apiVersion: v1\nkind: Secret\ndata:\n  API_KEY: c2VjcmV0MTIz' \
+            ./integrations/raycast/scripts/odt-k8s-decode.sh decode
+          ODT_DRY_RUN=1 ./integrations/raycast/scripts/odt-open-tool.sh connstr
