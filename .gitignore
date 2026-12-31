@@ -9,3 +9,4 @@ integrations/raycast/extension/raycast-env.d.ts
 *.xcuserstate
 site-video/target/
 site-video/test_render/
+.cloudflare/
