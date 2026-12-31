@@ -185,9 +185,7 @@ struct UpdateSheetView: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             } else {
-                Text(renderedMarkdown(rawBody))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.primary)
+                renderedReleaseBody(rawBody)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -197,7 +195,59 @@ struct UpdateSheetView: View {
         }
     }
 
-    private func renderedMarkdown(_ md: String) -> AttributedString {
+    @ViewBuilder
+    private func renderedReleaseBody(_ md: String) -> some View {
+        let lines = md
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "---" && $0 != "***" }
+
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                if line.hasPrefix("#") {
+                    let heading = line.drop(while: { $0 == "#" || $0 == " " })
+                    Text(String(heading))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, idx == 0 ? 0 : 4)
+                } else if line.hasPrefix(">") {
+                    let quote = line.dropFirst().trimmingCharacters(in: .whitespaces)
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.orange.opacity(0.8))
+                            .frame(width: 2)
+                        Text(inlineMarkdown(quote))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                    let itemText = String(line.dropFirst(2))
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(inlineMarkdown(itemText))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(inlineMarkdown(line))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func inlineMarkdown(_ md: String) -> AttributedString {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         if let parsed = try? AttributedString(markdown: md, options: opts) {
             return parsed

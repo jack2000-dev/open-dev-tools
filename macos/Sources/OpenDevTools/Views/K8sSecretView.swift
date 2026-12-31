@@ -31,9 +31,7 @@ struct K8sSecretView: View {
                 }
 
                 Button("Use Output as Input") {
-                    guard let out = store.result?.output, !out.isEmpty else { return }
-                    store.input = out
-                    store.mode = (store.mode == "decode") ? "encode" : "decode"
+                    store.useOutputAsInput(nav: nav)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -47,10 +45,14 @@ struct K8sSecretView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     CodeEditorCard(
-                        text: $store.input,
+                        text: Binding(
+                            get: { store.input },
+                            set: { store.input = $0; store.run(nav: nav) }
+                        ),
                         fontSize: 12,
                         maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? K8sStore.maskSecretYaml(store.input) : nil,
                         isMaskEnabled: nav.maskSecrets,
+                        externalRevision: store.externalEditRevision,
                         language: .yaml,
                         maskedLanguage: .yaml,
                         onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
@@ -106,7 +108,6 @@ struct K8sSecretView: View {
         }
         .padding(16)
         .onAppear { store.run(nav: nav) }
-        .onChange(of: store.input) { _, _ in store.run(nav: nav) }
         .onChange(of: store.mode) { _, _ in store.run(nav: nav) }
     }
 

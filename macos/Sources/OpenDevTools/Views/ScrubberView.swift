@@ -22,7 +22,10 @@ struct ScrubberView: View {
                     .frame(height: 22)
 
                     CodeEditorCard(
-                        text: $store.input,
+                        text: Binding(
+                            get: { store.input },
+                            set: { store.input = $0; store.run(nav: nav) }
+                        ),
                         fontSize: 12,
                         maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? (store.result?.scrubbed ?? "") : nil,
                         isMaskEnabled: nav.maskSecrets,
@@ -159,6 +162,5 @@ struct ScrubberView: View {
         }
         .padding(16)
         .onAppear { store.run(nav: nav) }
-        .onChange(of: store.input) { _, _ in store.run(nav: nav) }
     }
 }

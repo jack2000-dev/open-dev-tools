@@ -189,6 +189,38 @@ struct OpenDevToolsApp: App {
         }
 
         container.env.tab = "escape"
+
+        // Targeted verification snapshots:
+        // 17: Typing credentials in CONNECTION dynamically syncs raw edition to INPUT and encoded edition to OUTPUT
+        appearanceRaw = AppAppearance.light.rawValue
+        applyAppearance(.light)
+        container.nav.maskSecrets = false
+        container.nav.selectedTool = .connstr
+        container.nav.showQuickSwitcher = false
+        container.sidebar.setVisible(true, animated: false)
+        container.conn.updateRawInput("", nav: container.nav)
+        container.conn.selectDialect(.postgres, nav: container.nav)
+        container.conn.hosts = [HostPortDTO(host: "jacktest", port: "5432")]
+        container.conn.database = "postgres"
+        container.conn.username = "jackdba"
+        container.conn.password = "jack@5432"
+        container.conn.params = []
+        container.conn.rebuildFromFields(nav: container.nav)
+        try? await Task.sleep(for: .milliseconds(320))
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        captureWindow(window, to: dirURL.appendingPathComponent("17-connstr-typed-fields.png"))
+
+        // 18: Pasting input with flags (?sslmode=require&connect_timeout=10) dynamically reflects in PARAMETERS
+        container.conn.updateRawInput(
+            "postgresql://jackdba:jack@5432@jacktest:5432/postgres?sslmode=require&connect_timeout=10",
+            nav: container.nav
+        )
+        try? await Task.sleep(for: .milliseconds(320))
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        captureWindow(window, to: dirURL.appendingPathComponent("18-connstr-pasted-sslmode.png"))
+
         container.nav.showQuickSwitcher = false
         container.sidebar.setVisible(true, animated: false)
         appearanceRaw = savedAppearance

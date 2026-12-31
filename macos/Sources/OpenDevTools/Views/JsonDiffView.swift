@@ -34,10 +34,14 @@ struct JsonDiffView: View {
                         .foregroundStyle(.secondary)
                     ZStack(alignment: .topTrailing) {
                         CodeEditorCard(
-                            text: $store.payloadA,
+                            text: Binding(
+                                get: { store.payloadA },
+                                set: { store.payloadA = $0; store.runDiff(nav: nav) }
+                            ),
                             fontSize: 12,
                             maskedDisplay: (nav.maskSecrets && !store.payloadA.isEmpty) ? "•••••••••••• (Payload A masked)" : nil,
                             isMaskEnabled: nav.maskSecrets,
+                            externalRevision: store.externalEditRevision,
                             language: .json,
                             maskedLanguage: .masked,
                             onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") },
@@ -65,10 +69,14 @@ struct JsonDiffView: View {
                         .foregroundStyle(.secondary)
                     ZStack(alignment: .topTrailing) {
                         CodeEditorCard(
-                            text: $store.payloadB,
+                            text: Binding(
+                                get: { store.payloadB },
+                                set: { store.payloadB = $0; store.runDiff(nav: nav) }
+                            ),
                             fontSize: 12,
                             maskedDisplay: (nav.maskSecrets && !store.payloadB.isEmpty) ? "•••••••••••• (Payload B masked)" : nil,
                             isMaskEnabled: nav.maskSecrets,
+                            externalRevision: store.externalEditRevision,
                             language: .json,
                             maskedLanguage: .masked,
                             onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") },
@@ -179,8 +187,6 @@ struct JsonDiffView: View {
         }
         .padding(16)
         .onAppear { store.runDiff(nav: nav) }
-        .onChange(of: store.payloadA) { _, _ in store.runDiff(nav: nav) }
-        .onChange(of: store.payloadB) { _, _ in store.runDiff(nav: nav) }
     }
 
     private func diffColor(_ kind: String) -> Color {

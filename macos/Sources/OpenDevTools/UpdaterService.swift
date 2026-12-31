@@ -50,6 +50,9 @@ enum InstallMethod: Equatable {
     }
 
     static func detect() -> InstallMethod {
+        guard Bundle.main.bundlePath == "/Applications/OpenDevTools.app" else {
+            return .devBuild
+        }
         let fm = FileManager.default
         let caskDirs = [
             "/opt/homebrew/Caskroom/open-dev-tools",
@@ -60,10 +63,7 @@ enum InstallMethod: Equatable {
            let brew = brewBins.first(where: { fm.isExecutableFile(atPath: $0) }) {
             return .homebrew(brewPath: brew)
         }
-        if Bundle.main.bundlePath == "/Applications/OpenDevTools.app" {
-            return .directApp
-        }
-        return .devBuild
+        return .directApp
     }
 }
 
@@ -122,11 +122,11 @@ final class UpdaterStore: ObservableObject {
     private var activeTask: Task<Void, Never>? = nil
 
     var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1"
     }
 
     var currentVersion: SemVer {
-        SemVer(currentVersionString) ?? SemVer("1.1.0")!
+        SemVer(currentVersionString) ?? SemVer("1.1.1")!
     }
 
     func openAndCheck() {
@@ -209,11 +209,11 @@ final class UpdaterStore: ObservableObject {
     }
 
     private func runHomebrewUpgrade(brewPath: String, release: GitHubReleaseDTO) {
-        phase = .installing("Updating via Homebrew (brew update && brew upgrade --cask open-dev-tools)…")
+        phase = .installing("Updating via Homebrew (brew update && brew upgrade --cask --yes --no-quit open-dev-tools)…")
         showLog = true
 
         activeTask = Task {
-            let cmd = "\"\(brewPath)\" update && \"\(brewPath)\" upgrade --cask open-dev-tools"
+            let cmd = "\"\(brewPath)\" update && \"\(brewPath)\" upgrade --cask --yes --no-quit open-dev-tools"
             let res = await Task.detached(priority: .userInitiated) {
                 Self.runProcess(executable: "/bin/zsh", arguments: ["-lc", cmd])
             }.value
@@ -302,6 +302,7 @@ final class UpdaterStore: ObservableObject {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
+        proc.standardInput = FileHandle.nullDevice
 
         let outPipe = Pipe()
         let errPipe = Pipe()

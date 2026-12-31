@@ -420,12 +420,17 @@ final class ConnStrStore: ObservableObject {
         if scheme == "mongodb+srv", let first = hosts.first {
             hosts = [HostPortDTO(id: first.id, host: first.host, port: "")]
         }
-        let hasAnyField = !(hosts.first?.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasAnyField = hosts.contains(where: {
+            !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !$0.port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
             || !database.isEmpty || !username.isEmpty || !password.isEmpty
+            || params.contains(where: { $0.enabled && !$0.key.trimmingCharacters(in: .whitespaces).isEmpty })
         if !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAnyField {
             rebuildFromFields(nav: nav)
+        } else {
+            externalEditRevision += 1
         }
-        externalEditRevision += 1
     }
 
     private static func adonetQuotedPassword(_ pw: String) -> String {
@@ -529,9 +534,13 @@ final class ConnStrStore: ObservableObject {
     }
 
     func autoFix(nav: NavStore) {
+        let source = rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? buildRawStringFromFields()
+            : rawInput
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         undoStack = rawInput
         do {
-            let res = try OdtCoreBridge.shared.eval(ParseReq(action: "fix", input: rawInput), as: ConnStrResultDTO.self)
+            let res = try OdtCoreBridge.shared.eval(ParseReq(action: "fix", input: source), as: ConnStrResultDTO.self)
             rawInput = res.outputs.uri
             lastParsedRaw = res.outputs.uri
             isEditedFromInput = false
@@ -571,9 +580,84 @@ final class ConnStrStore: ObservableObject {
         nav.showToast("Applied output to input")
     }
 
+    private func buildRawStringFromFields() -> String {
+        let activeParams = params.filter { $0.enabled && !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
+        let hasHostOrPort = hosts.contains {
+            !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !$0.port.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if !hasHostOrPort && database.isEmpty && username.isEmpty && password.isEmpty && activeParams.isEmpty {
+            return ""
+        }
+
+        if scheme == "adonet" {
+            var parts: [String] = []
+            let h0 = hosts.first?.host.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let p0 = hosts.first?.port.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !h0.isEmpty {
+                parts.append(p0.isEmpty ? "Server=\(h0)" : "Server=\(h0),\(p0)")
+            } else if !p0.isEmpty {
+                parts.append("Server=,\(p0)")
+            }
+            if !database.isEmpty { parts.append("Database=\(database)") }
+            if !username.isEmpty { parts.append("User Id=\(username)") }
+            if !password.isEmpty { parts.append("Password=\(password)") }
+            for item in activeParams {
+                let k = item.key.trimmingCharacters(in: .whitespaces)
+                parts.append("\(k)=\(item.value)")
+            }
+            return parts.joined(separator: ";") + ";"
+        }
+
+        var out = "\(scheme)://"
+        if !username.isEmpty || !password.isEmpty {
+            out += username
+            if !password.isEmpty {
+                out += ":\(password)"
+            }
+            out += "@"
+        }
+
+        let hostStrings: [String] = hosts.compactMap { h in
+            let hn = h.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pn = h.port.trimmingCharacters(in: .whitespacesAndNewlines)
+            if hn.isEmpty && pn.isEmpty { return nil }
+            let formattedHost = (hn.contains(":") && !hn.hasPrefix("[")) ? "[\(hn)]" : hn
+            if !pn.isEmpty && scheme != "mongodb+srv" {
+                return "\(formattedHost):\(pn)"
+            }
+            return formattedHost
+        }
+        out += hostStrings.joined(separator: ",")
+
+        if !database.isEmpty {
+            let dbClean = database.hasPrefix("/") ? String(database.dropFirst()) : database
+            out += "/\(dbClean)"
+        }
+
+        for (idx, item) in activeParams.enumerated() {
+            let k = item.key.trimmingCharacters(in: .whitespaces)
+            out += (idx == 0 ? "?" : "&")
+            out += item.value.isEmpty ? k : "\(k)=\(item.value)"
+        }
+        return out
+    }
+
     func rebuildFromFields(nav: NavStore) {
+        let rawStr = buildRawStringFromFields()
+        if rawStr.isEmpty {
+            rawInput = ""
+            lastParsedRaw = ""
+            result = nil
+            outputResult = nil
+            isEditedFromInput = false
+            nav.connIssueCount = 0
+            externalEditRevision += 1
+            return
+        }
+
         do {
-            let res = try OdtCoreBridge.shared.eval(
+            let buildRes = try OdtCoreBridge.shared.eval(
                 BuildReq(
                     scheme: scheme,
                     username: username,
@@ -584,10 +668,36 @@ final class ConnStrStore: ObservableObject {
                 ),
                 as: ConnStrResultDTO.self
             )
-            // Keep rawInput as the original string; live-update outputResult only.
-            outputResult = res
-            isEditedFromInput = true
-            nav.connIssueCount = res.diagnostics.count
+            var mergedResult = buildRes
+            if let parseRes = try? OdtCoreBridge.shared.eval(ParseReq(action: "parse", input: rawStr), as: ConnStrResultDTO.self),
+               parseRes.ok && parseRes.password == password && parseRes.username == username {
+                mergedResult.diagnostics = parseRes.diagnostics
+            } else {
+                var extra = buildRes.diagnostics
+                if scheme == "adonet" {
+                    if password.contains(";") {
+                        extra.append(DiagnosticDTO(sev: "err", code: "ado_semicolon", msg: "Unquoted \";\" in ADO.NET Password (wrap in double quotes)"))
+                    } else if password.contains("\"") {
+                        extra.append(DiagnosticDTO(sev: "err", code: "ado_quote", msg: "Special characters in ADO.NET Password require double-quote wrapping"))
+                    }
+                } else {
+                    if password.contains("@") { extra.append(DiagnosticDTO(sev: "err", code: "unescaped_at", msg: "Unencoded \"@\" in password -> %40")) }
+                    if password.contains("#") { extra.append(DiagnosticDTO(sev: "err", code: "unescaped_hash", msg: "Unencoded \"#\" in password truncates URI -> %23")) }
+                    if password.contains("?") { extra.append(DiagnosticDTO(sev: "err", code: "unescaped_q", msg: "Unencoded \"?\" in password starts query early -> %3F")) }
+                    if password.contains("/") { extra.append(DiagnosticDTO(sev: "err", code: "unescaped_slash", msg: "Unencoded \"/\" in password ends authority -> %2F")) }
+                    if password.contains(":") { extra.append(DiagnosticDTO(sev: "err", code: "unescaped_colon", msg: "Unencoded \":\" in password -> %3A")) }
+                    if password.contains(where: { $0.isWhitespace }) { extra.append(DiagnosticDTO(sev: "err", code: "space_in_auth", msg: "Space in password -> %20")) }
+                }
+                mergedResult.diagnostics = extra
+            }
+
+            rawInput = rawStr
+            lastParsedRaw = rawStr
+            result = mergedResult
+            outputResult = buildRes
+            isEditedFromInput = false
+            nav.connIssueCount = mergedResult.diagnostics.count
+            externalEditRevision += 1
         } catch {
             nav.showToast(error.localizedDescription)
         }
@@ -806,9 +916,18 @@ final class K8sStore: ObservableObject {
     @Published var mode: String = "decode"
     @Published var input: String = ""
     @Published var result: K8sResultDTO? = nil
+    @Published var externalEditRevision: Int = 0
     private var lastKey: String? = nil
 
     private struct K8sReq: Encodable { let tool = "k8s"; let action: String; let input: String }
+
+    func useOutputAsInput(nav: NavStore) {
+        guard let out = result?.output, !out.isEmpty else { return }
+        input = out
+        mode = (mode == "decode") ? "encode" : "decode"
+        externalEditRevision += 1
+        run(nav: nav)
+    }
 
     func run(nav: NavStore) {
         if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -882,6 +1001,7 @@ final class JsonDiffStore: ObservableObject {
     @Published var payloadA: String = ""
     @Published var payloadB: String = ""
     @Published var diffResult: JsonDiffResultDTO? = nil
+    @Published var externalEditRevision: Int = 0
     private var lastKey: String? = nil
 
     private struct FormatReq: Encodable { let tool = "json"; let action: String; let input: String }
@@ -915,6 +1035,7 @@ final class JsonDiffStore: ObservableObject {
                 let b = try OdtCoreBridge.shared.eval(FormatReq(action: mode, input: payloadB), as: JsonFormatResultDTO.self)
                 if b.ok { payloadB = b.output } else { errors.append("Payload B: \(b.error)") }
             }
+            externalEditRevision += 1
             if !errors.isEmpty {
                 nav.showToast(errors.joined(separator: " · "))
             }

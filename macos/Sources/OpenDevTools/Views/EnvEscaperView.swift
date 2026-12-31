@@ -29,9 +29,6 @@ struct EnvEscaperView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { store.runActiveTab(nav: nav) }
         .onChange(of: store.tab) { _, _ in store.runActiveTab(nav: nav) }
-        .onChange(of: store.rawValue) { _, _ in store.runEscape(nav: nav) }
-        .onChange(of: store.envExample) { _, _ in store.runEnvDiff(nav: nav) }
-        .onChange(of: store.envLocal) { _, _ in store.runEnvDiff(nav: nav) }
     }
 
     private var escaperSection: some View {
@@ -41,7 +38,10 @@ struct EnvEscaperView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                 CodeEditorCard(
-                    text: $store.rawValue,
+                    text: Binding(
+                        get: { store.rawValue },
+                        set: { store.rawValue = $0; store.runEscape(nav: nav) }
+                    ),
                     fontSize: 12,
                     maskedDisplay: (nav.maskSecrets && !store.rawValue.isEmpty)
                         ? "•••••••••••• (\(store.rawValue.count) chars hidden)"
@@ -121,7 +121,10 @@ struct EnvEscaperView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     CodeEditorCard(
-                        text: $store.envExample,
+                        text: Binding(
+                            get: { store.envExample },
+                            set: { store.envExample = $0; store.runEnvDiff(nav: nav) }
+                        ),
                         fontSize: 12,
                         maskedDisplay: (nav.maskSecrets && !store.envExample.isEmpty)
                             ? EnvEscaperStore.maskEnvLines(store.envExample)
@@ -140,7 +143,10 @@ struct EnvEscaperView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     CodeEditorCard(
-                        text: $store.envLocal,
+                        text: Binding(
+                            get: { store.envLocal },
+                            set: { store.envLocal = $0; store.runEnvDiff(nav: nav) }
+                        ),
                         fontSize: 12,
                         maskedDisplay: (nav.maskSecrets && !store.envLocal.isEmpty)
                             ? EnvEscaperStore.maskEnvLines(store.envLocal)

@@ -39,13 +39,11 @@ struct ConnectionStringView: View {
 
     private var inputSection: some View {
         let trimmed = store.rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isEmpty = trimmed.isEmpty && !store.isEditedFromInput
-        let diagSource = store.isEditedFromInput ? activeOutputResult : store.result
-        let diags = diagSource?.diagnostics ?? []
+        let isEmpty = trimmed.isEmpty
+        let diags = store.result?.diagnostics ?? []
         let hasError = diags.contains { $0.sev == "err" }
         let statusColor: Color = isEmpty ? .secondary : (diags.isEmpty ? .green : (hasError ? .red : .orange))
         let hasExpandedDetails = store.showDetails && !diags.isEmpty
-        let showModifiedControls = store.isEditedFromInput && !(activeOutputResult?.outputs.uri.isEmpty ?? true)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -53,38 +51,13 @@ struct ConnectionStringView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                if showModifiedControls {
-                    Text("Modified below")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                } else if !trimmed.isEmpty {
-                    Text("Original")
+                if !trimmed.isEmpty {
+                    Text("Raw")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
 
                 Spacer()
-
-                if showModifiedControls {
-                    if !trimmed.isEmpty {
-                        Button("Reset") {
-                            store.resetFieldEdits(nav: nav)
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Button("Apply to Input") {
-                        store.applyOutputToInput(nav: nav)
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
-                }
             }
             .frame(height: 18)
 
@@ -113,12 +86,12 @@ struct ConnectionStringView: View {
                     InlineCopyButton(
                         id: "conn-input",
                         nav: nav,
-                        help: nav.maskSecrets ? "Copy redacted input" : "Copy original input (Concealed)",
+                        help: nav.maskSecrets ? "Copy redacted input" : "Copy raw input (Concealed)",
                         isDisabled: isEmpty
                     ) {
                         let val = nav.maskSecrets ? (store.result?.outputs.redacted ?? "") : store.rawInput
                         PasteboardService.copy(val, concealed: !nav.maskSecrets)
-                        nav.showToast(nav.maskSecrets ? "Copied redacted input" : "Copied original input (Concealed)")
+                        nav.showToast(nav.maskSecrets ? "Copied redacted input" : "Copied raw input (Concealed)")
                     }
                     .padding(6)
                 }
@@ -273,7 +246,7 @@ struct ConnectionStringView: View {
                             get: { store.hosts.first?.host ?? "" },
                             set: { val in
                                 if store.hosts.isEmpty {
-                                    store.hosts = [HostPortDTO(host: val, port: nav.selectedDialect.defaultPort)]
+                                    store.hosts = [HostPortDTO(host: val, port: "")]
                                 } else {
                                     store.hosts[0].host = val
                                 }
@@ -298,7 +271,8 @@ struct ConnectionStringView: View {
                                 .foregroundStyle(.tertiary)
                                 .font(.system(size: 12, design: .monospaced))
 
-                            TextField("port", text: Binding(
+                            let portPlaceholder = nav.selectedDialect.defaultPort.isEmpty ? "port" : nav.selectedDialect.defaultPort
+                            TextField(portPlaceholder, text: Binding(
                                 get: { store.hosts.first?.port ?? "" },
                                 set: { val in
                                     if store.hosts.isEmpty {
@@ -311,7 +285,7 @@ struct ConnectionStringView: View {
                             ))
                             .textFieldStyle(.plain)
                             .font(.system(size: 12, design: .monospaced))
-                            .frame(width: 44)
+                            .frame(width: 48)
 
                             RowCopyButton(
                                 id: "conn-port",
@@ -692,9 +666,12 @@ struct ConnectionStringView: View {
         let output = currentOutputValue
         let isEmpty = output.isEmpty
         let isSafe = store.outputFormat == "redacted" || nav.maskSecrets
-        let isAutoFixed = !store.isEditedFromInput
-            && (store.result?.diagnostics.isEmpty == false)
-            && (store.outputResult?.diagnostics.isEmpty == true)
+        let isAutoFixed = (store.result?.diagnostics.isEmpty == false)
+            && (activeOutputResult?.diagnostics.isEmpty == true)
+        let isEncodedDiff = !isEmpty
+            && !store.rawInput.isEmpty
+            && store.outputFormat == "uri"
+            && (activeOutputResult?.outputs.uri != store.rawInput)
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -703,20 +680,20 @@ struct ConnectionStringView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
 
-                    if store.isEditedFromInput {
-                        Text("Edited")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                    } else if isAutoFixed {
+                    if isAutoFixed {
                         Text("Auto-fixed")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.green)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Color.green.opacity(0.14), in: Capsule())
+                    } else if isEncodedDiff {
+                        Text("Encoded")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
                     }
                 }
                 .fixedSize()

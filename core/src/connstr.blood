@@ -1208,7 +1208,7 @@ priv fn parse_prisma_sqlserver_uri(rest: str, move diagnostics: Vec<DiagnosticIt
                 let k = slice_bytes_str(t, 0u64, eq).trim()
                 let v = slice_bytes_str(t, eq + 1u64, t.len()).trim()
                 let kl = ascii_lower(k)
-                if kl == "database" || kl == "initial catalog" { database = v }
+                if kl == "database" || kl == "initial catalog" || kl == "databasename" { database = v }
                 else if kl == "user" || kl == "user id" || kl == "username" { username = v }
                 else if kl == "password" || kl == "pwd" {
                     has_pw = true
@@ -1373,6 +1373,245 @@ priv fn is_env_key_ident(s: str) -> bool {
     true
 }
 
+priv fn split_libpq_tokens(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let cur = std.bytes.Bytes.new()
+    let quote_char: u8 = 0u8
+    let escaped = false
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if escaped {
+            cur.push_byte(b)
+            escaped = false
+            i = i + 1u64
+            continue
+        }
+        if b == 92u8 && quote_char != 0u8 {
+            cur.push_byte(b)
+            escaped = true
+            i = i + 1u64
+            continue
+        }
+        if (b == 39u8 || b == 34u8) {
+            if quote_char == 0u8 {
+                quote_char = b
+            } else if quote_char == b {
+                quote_char = 0u8
+            }
+            cur.push_byte(b)
+            i = i + 1u64
+            continue
+        }
+        if quote_char == 0u8 && (b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8) {
+            let tok = try { cur.to_str()? } catch { _ => "" }
+            if !tok.is_empty() { out.push(move tok) }
+            cur.clear()
+            i = i + 1u64
+            continue
+        }
+        cur.push_byte(b)
+        i = i + 1u64
+    }
+    let tail = try { cur.to_str()? } catch { _ => "" }
+    if !tail.is_empty() { out.push(move tail) }
+    out
+}
+
+priv fn unquote_libpq_val(v: str) -> str {
+    if v.len() >= 2u64 {
+        let first = v.byte(0u64)
+        let last = v.byte(v.len() - 1u64)
+        if (first == 39u8 && last == 39u8) || (first == 34u8 && last == 34u8) {
+            let inner = slice_bytes_str(v, 1u64, v.len() - 1u64)
+            let out = std.bytes.Bytes.new()
+            let i: u64 = 0u64
+            while i < inner.len() {
+                let b = inner.byte(i)
+                if b == 92u8 && i + 1u64 < inner.len() {
+                    out.push_byte(inner.byte(i + 1u64))
+                    i = i + 2u64
+                } else {
+                    out.push_byte(b)
+                    i = i + 1u64
+                }
+            }
+            return try { out.to_str()? } catch { _ => inner }
+        }
+    }
+    v.clone()
+}
+
+priv fn is_libpq_string(s: str) -> bool {
+    if s.contains("://") || s.contains(";") { return false }
+    let tokens = split_libpq_tokens(s)
+    if tokens.is_empty() { return false }
+    let has_known_key = false
+    for tok in tokens {
+        let eq_opt: Option<u64> = try { Option.Some(tok.find("=")?) } catch { _ => Option.None }
+        let .Some(eq) = eq_opt else { return false }
+        let k = slice_bytes_str(tok, 0u64, eq).trim()
+        if !is_env_key_ident(k) { return false }
+        let kl = ascii_lower(k)
+        if kl == "host" || kl == "hostaddr" || kl == "dbname" || kl == "user" || kl == "password" || kl == "sslmode" || kl == "port" {
+            has_known_key = true
+        }
+    }
+    has_known_key
+}
+
+priv fn parse_libpq(raw_input: str, move diagnostics: Vec<DiagnosticItem>) -> ConnStrResult {
+    let tokens = split_libpq_tokens(raw_input.trim())
+    let host_raw = ""
+    let port_raw = ""
+    let database = ""
+    let username = ""
+    let password = ""
+    let has_pw = false
+    let params = Vec.new<ParamItem>()
+    let seen_params = Set.new<str>()
+    let dup_param_reported = false
+
+    for tok in tokens {
+        let eq_opt: Option<u64> = try { Option.Some(tok.find("=")?) } catch { _ => Option.None }
+        let .Some(eq) = eq_opt else { continue }
+        let k = slice_bytes_str(tok, 0u64, eq).trim()
+        let v_raw = slice_bytes_str(tok, eq + 1u64, tok.len()).trim()
+        let v = unquote_libpq_val(v_raw)
+        let kl = ascii_lower(k)
+
+        if kl == "host" || kl == "hostaddr" {
+            host_raw = v
+        } else if kl == "port" {
+            port_raw = v
+        } else if kl == "dbname" {
+            database = v
+        } else if kl == "user" {
+            username = v
+        } else if kl == "password" {
+            password = v
+            has_pw = true
+        } else {
+            if !kl.is_empty() && !seen_params.insert(kl) && !dup_param_reported {
+                dup_param_reported = true
+                diagnostics.push(DiagnosticItem { sev: "warn", code: "dup_param", msg: "Duplicate query parameter detected" })
+            }
+            params.push(ParamItem { enabled: true, key: k, value: v })
+        }
+    }
+
+    let hosts = Vec.new<HostPort>()
+    let bad_port_reported = false
+    let has_unix_socket = false
+    if !host_raw.trim().is_empty() {
+        if host_raw.starts_with("/") {
+            has_unix_socket = true
+            params.push(ParamItem { enabled: true, key: "host", value: host_raw })
+        } else {
+            let h_parts = host_raw.split(",")
+            let p_parts = if port_raw.trim().is_empty() { Vec.new<str>() } else { port_raw.split(",") }
+            for idx in 0u64..h_parts.len() {
+                let hn = h_parts[idx].trim()
+                if hn.is_empty() { continue }
+                let pn = if idx < p_parts.len() {
+                    p_parts[idx].trim()
+                } else if p_parts.len() == 1u64 {
+                    p_parts[0u64].trim()
+                } else {
+                    ""
+                }
+                if !pn.is_empty() && !is_valid_port_str(pn) && !bad_port_reported {
+                    bad_port_reported = true
+                    diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_port", msg: "Invalid port (must be 1-65535)" })
+                }
+                hosts.push(HostPort { host: hn, port: pn })
+            }
+        }
+    }
+
+    if hosts.is_empty() && !has_unix_socket {
+        diagnostics.push(DiagnosticItem { sev: "err", code: "missing_host", msg: "Missing hostname" })
+    }
+
+    if hosts.len() > 0u64 && !is_local_host(hosts[0u64].host) {
+        let has_ssl = false
+        for item in params {
+            if item.enabled && ascii_lower(item.key) == "sslmode" { has_ssl = true }
+        }
+        if !has_ssl {
+            diagnostics.push(DiagnosticItem { sev: "warn", code: "missing_sslmode", msg: "Missing sslmode=require on remote Postgres host" })
+        }
+    }
+
+    let pw_enc = if password.is_empty() { "" } else { encode_rfc3986(password) }
+    let outputs = build_outputs("postgres", "postgresql", username, password, has_pw || !password.is_empty(), hosts, database, params, false)
+    let outputs_red = build_outputs("postgres", "postgresql", username, password, has_pw || !password.is_empty(), hosts, database, params, true)
+
+    ConnStrResult {
+        ok: true,
+        dialect: "postgres",
+        scheme: "postgresql",
+        is_ado_net: false,
+        username,
+        password,
+        password_encoded: pw_enc,
+        has_colon: has_pw || !password.is_empty(),
+        hosts,
+        database,
+        params,
+        diagnostics,
+        outputs,
+        outputs_redacted: outputs_red,
+    }
+}
+
+priv fn unwrap_shell_quotes(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2u64 {
+        let first = t.byte(0u64)
+        let last = t.byte(t.len() - 1u64)
+        if first == 39u8 && last == 39u8 {
+            return slice_bytes_str(t, 1u64, t.len() - 1u64).replace("'\\''", "'")
+        }
+        if first == 34u8 && last == 34u8 {
+            return slice_bytes_str(t, 1u64, t.len() - 1u64).replace("\\\"", "\"").replace("\\\\", "\\")
+        }
+    }
+    t
+}
+
+priv fn strip_cli_wrapper(s: str) -> (str, bool) {
+    let low = ascii_lower(s)
+    let rest = ""
+    let matched = false
+    if low.starts_with("redis-cli ") || low.starts_with("redis-cli\t") {
+        let after = slice_bytes_str(s, 9u64, s.len()).trim()
+        let after_low = ascii_lower(after)
+        if after_low.starts_with("-u ") || after_low.starts_with("-u\t") {
+            rest = slice_bytes_str(after, 2u64, after.len()).trim()
+            matched = true
+        }
+    } else if low.starts_with("psql ") || low.starts_with("psql\t") {
+        rest = slice_bytes_str(s, 4u64, s.len()).trim()
+        matched = true
+    } else if low.starts_with("mongosh ") || low.starts_with("mongosh\t") {
+        rest = slice_bytes_str(s, 7u64, s.len()).trim()
+        matched = true
+    } else if low.starts_with("mysqlsh ") || low.starts_with("mysqlsh\t") {
+        rest = slice_bytes_str(s, 7u64, s.len()).trim()
+        matched = true
+    }
+    if !matched || rest.is_empty() {
+        return (s.clone(), false)
+    }
+    let unwrapped = unwrap_shell_quotes(rest)
+    if unwrapped.contains("://") || is_libpq_string(unwrapped) {
+        return (unwrapped, true)
+    }
+    (s.clone(), false)
+}
+
 pub fn parse_connstr(raw: str) -> ConnStrResult {
     let empty_outputs = ConnStrOutputs { uri: "", env: "", cli: "", redacted: "", libpq: "", jdbc: "", prisma: "", sqlalchemy: "", json: "" }
     let trimmed = raw.trim()
@@ -1412,6 +1651,12 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
         .None => {}
     }
 
+    let (cli_unwrapped, did_strip_cli) = strip_cli_wrapper(trimmed)
+    if did_strip_cli {
+        trimmed = cli_unwrapped
+        diagnostics.push(DiagnosticItem { sev: "warn", code: "cli_prefix", msg: "Stripped CLI command wrapper" })
+    }
+
     if trimmed.len() >= 2u64 {
         let first_b = trimmed.byte(0u64)
         let last_b = trimmed.byte(trimmed.len() - 1u64)
@@ -1419,6 +1664,11 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
             diagnostics.push(DiagnosticItem { sev: "warn", code: "wrapping_quotes", msg: "Wrapping quotes from .env paste" })
             trimmed = slice_bytes_str(trimmed, 1u64, trimmed.len() - 1u64)
         }
+    }
+
+    let is_jdbc = ascii_lower(trimmed).starts_with("jdbc:")
+    if is_jdbc {
+        trimmed = slice_bytes_str(trimmed, 5u64, trimmed.len())
     }
 
     let low_trimmed = ascii_lower(trimmed)
@@ -1435,6 +1685,9 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
     if scheme_sep.is_none() {
         if low_trimmed.contains("server=") || low_trimmed.contains("data source=") {
             return parse_adonet(trimmed, move diagnostics)
+        }
+        if is_libpq_string(trimmed) {
+            return parse_libpq(trimmed, move diagnostics)
         }
     }
 
@@ -1654,6 +1907,22 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
     let username = decode_percent_safe(user_raw)
     let password = decode_percent_safe(pass_raw)
     let database = decode_percent_safe(path_str)
+
+    if is_jdbc {
+        let kept_params = Vec.new<ParamItem>()
+        for item in params {
+            let kl = ascii_lower(item.key.trim())
+            if kl == "user" && username.is_empty() {
+                username = item.value.clone()
+            } else if kl == "password" && password.is_empty() {
+                password = item.value.clone()
+                has_colon = true
+            } else {
+                kept_params.push(item.clone())
+            }
+        }
+        params = kept_params
+    }
 
     if dialect == "postgres" && hosts.len() > 0u64 && !is_local_host(hosts[0u64].host) {
         let has_ssl = false

@@ -3,17 +3,25 @@ import SwiftUI
 
 private final class MaskAwareTextView: NSTextView {
     var shouldInterceptPasteForMask: (() -> Bool)?
-    var onMaskedPaste: ((String) -> Void)?
+    var onMaskedPaste: ((String, NSTextView) -> Void)?
     var onBlockedKeyPress: (() -> Void)?
 
-    override func paste(_ sender: Any?) {
+    private func handlePasteOrFallback(_ sender: Any?, fallback: () -> Void) {
         let intercept = !isEditable || (shouldInterceptPasteForMask?() ?? false)
         if intercept, let onMaskedPaste,
            let pasted = NSPasteboard.general.string(forType: .string) {
-            onMaskedPaste(pasted)
+            onMaskedPaste(pasted, self)
             return
         }
-        super.paste(sender)
+        fallback()
+    }
+
+    override func paste(_ sender: Any?) {
+        handlePasteOrFallback(sender) { super.paste(sender) }
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        handlePasteOrFallback(sender) { super.pasteAsPlainText(sender) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -63,8 +71,8 @@ struct PlainCodeEditor: NSViewRepresentable {
         tv.shouldInterceptPasteForMask = { [weak coord = context.coordinator] in
             coord?.parent.isMaskEnabled ?? false
         }
-        tv.onMaskedPaste = { [weak coord = context.coordinator] str in
-            coord?.handleMaskedPaste(str)
+        tv.onMaskedPaste = { [weak coord = context.coordinator] str, textView in
+            coord?.handleMaskedPaste(str, textView: textView)
         }
         tv.onBlockedKeyPress = { [weak coord = context.coordinator] in
             coord?.parent.onBlockedKeyPress?()
@@ -255,8 +263,49 @@ struct PlainCodeEditor: NSViewRepresentable {
 
         init(_ parent: PlainCodeEditor) { self.parent = parent }
 
-        func handleMaskedPaste(_ pasted: String) {
+        private static func looksLikeFullConnStr(_ s: String) -> Bool {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.contains("://") { return true }
+            let low = trimmed.lowercased()
+            let prefixes = [
+                "server=", "data source=", "host=", "jdbc:",
+                "psql ", "mongosh ", "redis-cli ", "mysqlsh ", "export "
+            ]
+            return prefixes.contains(where: { low.hasPrefix($0) })
+        }
+
+        @MainActor
+        func handleMaskedPaste(_ pasted: String, textView: NSTextView) {
             guard parent.isEditable else { return }
+            if let onMaskedEdit = parent.onMaskedEdit,
+               !lastWasUnmasked,
+               !textView.string.isEmpty {
+                let nsText = textView.string as NSString
+                let sel = textView.selectedRange()
+                if sel.length < nsText.length && !Self.looksLikeFullConnStr(pasted) {
+                    let spliced = nsText.replacingCharacters(in: sel, with: pasted)
+                    textView.string = spliced
+                    let newLoc = sel.location + (pasted as NSString).length
+                    textView.setSelectedRange(NSRange(location: newLoc, length: 0))
+                    if let storage = textView.textStorage {
+                        isHighlighting = true
+                        let baseFont = SyntaxHighlighter.monoFont(size: parent.fontSize, weight: .regular)
+                        SyntaxHighlighter.apply(
+                            to: storage,
+                            text: spliced,
+                            language: parent.maskedLanguage,
+                            fontSize: parent.fontSize,
+                            baseColor: .secondaryLabelColor
+                        )
+                        textView.typingAttributes = [.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor]
+                        isHighlighting = false
+                    }
+                    lastDisplayedText = spliced
+                    didEditMaskedInCurrentFocus = true
+                    onMaskedEdit(spliced)
+                    return
+                }
+            }
             isTypingUnmasked = false
             didEditMaskedInCurrentFocus = false
             if parent.text != pasted {
