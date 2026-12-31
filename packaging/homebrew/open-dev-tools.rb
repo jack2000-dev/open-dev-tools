@@ -11,7 +11,7 @@ cask "open-dev-tools" do
   desc "Fast, offline-first native macOS developer utilities powered by Blood"
   homepage "https://github.com/jack2000-dev/open-dev-tools"
 
-  depends_on macos: ">= :sequoia"
+  depends_on macos: :sequoia
 
   app "OpenDevTools.app"
   binary "#{appdir}/OpenDevTools.app/Contents/MacOS/odt"
