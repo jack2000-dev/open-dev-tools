@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Open Dev Tools — Offline Native macOS Developer Utilities</title>
+  <meta name="description" content="Fast, tiny, 100% offline-first native macOS developer utilities powered by Blood and SwiftUI. Connection String fixer, .env Escaper, Secret Scrubber, JWT & Auth, K8s Secret, and JSON Diff." />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img src="assets/icon.png" alt="Open Dev Tools" width="26" height="26" />
+        <span>Open Dev Tools</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#try">Try Live</a>
+        <a href="#tools">Tools</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#install">Install</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="icon-btn" href="https://github.com/jack2000-dev/open-dev-tools" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+          </svg>
+        </a>
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch appearance" title="Appearance: System">
+          <svg id="theme-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="6"/>
+            <path d="M8 2a6 6 0 010 12V2z" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-inner">
+        <div class="pill hero-enter" style="--delay: 0ms">
+          <span class="dot-live" aria-hidden="true"></span>
+          <span>v1.1.1 Alpha</span>
+          <span class="sep">·</span>
+          <span>macOS 15+ Apple Silicon</span>
+          <span class="sep">·</span>
+          <span>MIT</span>
+        </div>
+
+        <h1 class="hero-title hero-enter" style="--delay: 60ms">
+          Offline developer utilities<br />for secrets you won’t paste online.
+        </h1>
+
+        <p class="hero-sub hero-enter" style="--delay: 120ms">
+          Native macOS app powered by <strong>Blood</strong> and <strong>SwiftUI</strong>.
+          6.3&nbsp;MB, zero Electron, zero network sockets.
+        </p>
+
+        <div class="hero-ctas hero-enter" style="--delay: 180ms">
+          <button type="button" class="cmd-pill" data-copy="brew tap jack2000-dev/tap && brew install --cask open-dev-tools" aria-label="Copy Homebrew install command">
+            <span class="cmd-prompt">$</span>
+            <code>brew install --cask open-dev-tools</code>
+            <span class="copy-label">Copy</span>
+          </button>
+
+          <a class="btn-secondary" href="https://github.com/jack2000-dev/open-dev-tools/releases/download/v1.1.1/OpenDevTools-1.1.1-arm64.dmg">
+            Download .dmg
+          </a>
+        </div>
+
+        <!-- Hero Video Stage -->
+        <div class="stage-wrap hero-enter" style="--delay: 240ms">
+          <div class="stage-frame">
+            <video id="hero-video" autoplay muted loop playsinline preload="metadata" poster="assets/demo-poster.png">
+              <source src="assets/demo.mp4" type="video/mp4" />
+            </video>
+            <button type="button" class="video-toggle" id="video-toggle" aria-label="Pause video">
+              <span id="video-toggle-label">Pause</span>
+            </button>
+          </div>
+
+          <p class="stage-caption">
+            Alpha software — verify generated configs before production use.
+            <a class="inline-link" href="terms.html">Terms &amp; Conditions</a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Live Mini-Playground -->
+    <section class="section" id="try">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="eyebrow">Try It Right Here</p>
+          <h2>Raw in, RFC&nbsp;3986 encoded out.</h2>
+          <p class="section-desc">Edit the password or paste a broken URI below — runs 100% locally in your browser just like the native app.</p>
+        </div>
+
+        <div class="playground" data-reveal>
+          <div class="pg-top">
+            <span class="pg-label">INPUT <span class="muted">Raw</span></span>
+            <div class="pg-presets">
+              <button type="button" class="chip" data-preset="pg">Broken Postgres</button>
+              <button type="button" class="chip" data-preset="mongo">MongoDB SRV</button>
+              <button type="button" class="chip" data-preset="redis">Redis</button>
+            </div>
+          </div>
+
+          <input id="pg-raw" class="pg-input mono" type="text" spellcheck="false" autocomplete="off"
+            value="postgresql://app_user:p@ss#99@db.internal:5432/app_db?sslmode=require"
+            aria-label="Raw connection string" />
+
+          <div class="pg-diag" id="pg-diag">
+            <span class="diag-dot err" id="pg-dot"></span>
+            <span id="pg-diag-text">2 issues: Unencoded "@" in password → %40 · Unencoded "#" in password → %23</span>
+          </div>
+
+          <div class="pg-fields">
+            <label class="pg-field">
+              <span>Host</span>
+              <input id="pg-host" class="mono" type="text" spellcheck="false" value="db.internal" />
+            </label>
+            <label class="pg-field pg-field-port">
+              <span>Port</span>
+              <input id="pg-port" class="mono" type="text" spellcheck="false" value="5432" placeholder="5432" />
+            </label>
+            <label class="pg-field">
+              <span>Database</span>
+              <input id="pg-db" class="mono" type="text" spellcheck="false" value="app_db" />
+            </label>
+            <label class="pg-field">
+              <span>Password (Raw)</span>
+              <input id="pg-pass" class="mono" type="text" spellcheck="false" value="p@ss#99" />
+            </label>
+          </div>
+
+          <div class="pg-out-wrap">
+            <div class="pg-out-head">
+              <div class="pg-out-title">
+                <span class="pg-label">OUTPUT</span>
+                <span class="badge-green" id="pg-out-badge">Auto-fixed</span>
+              </div>
+              <button type="button" class="mini-copy" id="pg-copy">Copy URI</button>
+            </div>
+            <pre class="pg-output mono" id="pg-output"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Six Core Tools -->
+    <section class="section" id="tools">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="eyebrow">Six Daily Tools</p>
+          <h2>Everything sensitive, nothing cloud-hosted.</h2>
+        </div>
+
+        <div class="tools-grid">
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </div>
+            <h3>Connection String</h3>
+            <p>Two-way raw ↔ encoded sync, special-char diagnostics, per-component copy, and 9 exports across PostgreSQL, MongoDB, Redis, MySQL, and SQL Server.</p>
+          </article>
+
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            </div>
+            <h3>.env &amp; Escaper</h3>
+            <p>Escape multiline PEM keys, quotes, and <code>$</code> for shell, Docker, JSON, or URLs. Diff <code>.env.example</code> vs <code>.env.local</code> and catch public-prefix leaks.</p>
+          </article>
+
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            </div>
+            <h3>Secret Scrubber</h3>
+            <p>Redact DB URIs, private keys, JWTs, and API keys from logs or curl commands into safe placeholders before pasting into Slack, tickets, or AI chats.</p>
+          </article>
+
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+            </div>
+            <h3>JWT &amp; Auth</h3>
+            <p>Decode JWT headers, payload claims, and Basic/Bearer auth headers locally with live expiry status and automatic sensitive-claim redaction.</p>
+          </article>
+
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            </div>
+            <h3>K8s Secret</h3>
+            <p>Convert Kubernetes <code>kind: Secret</code> YAML between base64 <code>data:</code> and UTF-8 <code>stringData:</code> — including block scalars — without touching ConfigMaps.</p>
+          </article>
+
+          <article class="tool-card" data-reveal>
+            <div class="tool-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg>
+            </div>
+            <h3>JSON Diff</h3>
+            <p>Pretty-print, minify, sort keys, and structurally diff JSON payloads with 64-bit integer precision, ignoring whitespace and key order.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Architecture -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="eyebrow">Privacy by Construction</p>
+          <h2>Verifiable offline, not just a promise.</h2>
+        </div>
+
+        <div class="proof-grid">
+          <div class="proof-card" data-reveal>
+            <div class="proof-metric mono">0 INET sockets</div>
+            <p>The Blood core compiles with <code>caps: []</code> (zero network or filesystem access). A live Darwin <code>libproc</code> monitor proves zero open sockets in the sidebar.</p>
+          </div>
+          <div class="proof-card" data-reveal>
+            <div class="proof-metric mono">6.3 MB native</div>
+            <p>Pure SwiftUI/AppKit linked statically against Blood. Zero Electron, zero Chromium, zero third-party dylibs — launches instantaneously.</p>
+          </div>
+          <div class="proof-card" data-reveal>
+            <div class="proof-metric mono">⌘⇧M Masked</div>
+            <p>Credentials start masked by default for screen sharing. Sensitive copies are tagged <code>ConcealedType</code> + <code>.currentHostOnly</code> so clipboard managers skip them.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section class="section" id="install">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <p class="eyebrow">Install</p>
+          <h2>Up and running in seconds.</h2>
+        </div>
+
+        <div class="install-card" data-reveal>
+          <div class="install-tabs" role="tablist" aria-label="Install method">
+            <button type="button" role="tab" class="tab-btn active" data-install="brew" aria-selected="true">Homebrew</button>
+            <button type="button" role="tab" class="tab-btn" data-install="dmg" aria-selected="false">Direct .dmg</button>
+            <button type="button" role="tab" class="tab-btn" data-install="cli" aria-selected="false">odt CLI</button>
+          </div>
+
+          <div class="install-pane active" data-install-pane="brew">
+            <div class="code-box">
+              <pre class="mono"><code>brew tap jack2000-dev/tap
+brew trust jack2000-dev/tap
+brew install --cask open-dev-tools</code></pre>
+              <button type="button" class="mini-copy" data-copy="brew tap jack2000-dev/tap
+brew trust jack2000-dev/tap
+brew install --cask open-dev-tools">Copy</button>
+            </div>
+            <p class="install-note">Installs <code>OpenDevTools.app</code> and links the companion <code>odt</code> CLI on <code>PATH</code>. Supports in-app updates via <strong>Check for Updates…</strong></p>
+          </div>
+
+          <div class="install-pane" data-install-pane="dmg">
+            <div class="dmg-row">
+              <div>
+                <strong>OpenDevTools-1.1.1-arm64.dmg</strong>
+                <p class="install-note">macOS 15+ (Apple Silicon) · SHA-256 checksums published on GitHub Releases.</p>
+              </div>
+              <a class="btn-primary" href="https://github.com/jack2000-dev/open-dev-tools/releases/download/v1.1.1/OpenDevTools-1.1.1-arm64.dmg">Download .dmg</a>
+            </div>
+          </div>
+
+          <div class="install-pane" data-install-pane="cli">
+            <div class="code-box">
+              <pre class="mono"><code>echo 'postgres://admin:p@ss#99@db.local:5432/app' | odt connstr fix
+pbpaste | odt scrub
+pbpaste | odt auth
+pbpaste | odt k8s decode</code></pre>
+              <button type="button" class="mini-copy" data-copy="echo 'postgres://admin:p@ss#99@db.local:5432/app' | odt connstr fix">Copy</button>
+            </div>
+            <p class="install-note">Zero-dependency CLI powered by the same Blood core. Also includes Raycast Script Commands and extension.</p>
+          </div>
+
+          <div class="gatekeeper-note">
+            <strong>Unsigned open-source build:</strong> If macOS Gatekeeper prompts on first launch, open
+            <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or run
+            <code>xattr -dr com.apple.quarantine /Applications/OpenDevTools.app</code>.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <span>Open Dev Tools</span>
+        <span class="sep">·</span>
+        <span>MIT License</span>
+        <span class="sep">·</span>
+        <span>Alpha software</span>
+      </div>
+      <div class="footer-links">
+        <a href="terms.html">Terms &amp; Conditions</a>
+        <a href="https://github.com/jack2000-dev/open-dev-tools" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/jack2000-dev/open-dev-tools/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/jack2000-dev/homebrew-tap" target="_blank" rel="noopener noreferrer">Homebrew Tap</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

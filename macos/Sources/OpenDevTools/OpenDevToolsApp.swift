@@ -200,10 +200,10 @@ struct OpenDevToolsApp: App {
         container.sidebar.setVisible(true, animated: false)
         container.conn.updateRawInput("", nav: container.nav)
         container.conn.selectDialect(.postgres, nav: container.nav)
-        container.conn.hosts = [HostPortDTO(host: "jacktest", port: "5432")]
-        container.conn.database = "postgres"
-        container.conn.username = "jackdba"
-        container.conn.password = "jack@5432"
+        container.conn.hosts = [HostPortDTO(host: "db.internal", port: "5432")]
+        container.conn.database = "app_db"
+        container.conn.username = "app_user"
+        container.conn.password = "p@ss5432"
         container.conn.params = []
         container.conn.rebuildFromFields(nav: container.nav)
         try? await Task.sleep(for: .milliseconds(320))
@@ -213,7 +213,7 @@ struct OpenDevToolsApp: App {
 
         // 18: Pasting input with flags (?sslmode=require&connect_timeout=10) dynamically reflects in PARAMETERS
         container.conn.updateRawInput(
-            "postgresql://jackdba:jack@5432@jacktest:5432/postgres?sslmode=require&connect_timeout=10",
+            "postgresql://app_user:p@ss5432@db.internal:5432/app_db?sslmode=require&connect_timeout=10",
             nav: container.nav
         )
         try? await Task.sleep(for: .milliseconds(320))

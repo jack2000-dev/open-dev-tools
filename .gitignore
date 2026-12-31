@@ -7,3 +7,5 @@ integrations/raycast/extension/node_modules/
 integrations/raycast/extension/raycast-env.d.ts
 .DS_Store
 *.xcuserstate
+site-video/target/
+site-video/test_render/

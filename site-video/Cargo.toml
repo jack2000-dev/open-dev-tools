@@ -1,0 +1,17 @@
+[package]
+name = "odt-site-video"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fframes = { version = "=1.5.0", features = ["cli", "compile-time-svgtree"] }
+
+[lib]
+name = "odt_site_video"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "odt-site-video"
+path = "src/main.rs"

@@ -223,22 +223,22 @@ check("k8s-strip-chomp-blank-sep", r["converted"] == 2 and "KEY1: aGVsbG8=" in r
 
 # --- 8. Dynamic Parsing: libpq, CLI Wrappers, JDBC, and Raw Special Chars + Flags ---
 # 8.1 libpq key=value with sslmode & quoted password
-r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "host=jacktest port=5432 dbname=postgres user=jackdba password='jack@5432' sslmode=require connect_timeout=10"})
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "host=db.internal port=5432 dbname=app_db user=app_user password='p@ss5432' sslmode=require connect_timeout=10"})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
-check("libpq-single-host-params", r["ok"] and r["dialect"] == "postgres" and r["hosts"][0]["host"] == "jacktest" and r["hosts"][0]["port"] == "5432" and r["database"] == "postgres" and r["username"] == "jackdba" and r["password"] == "jack@5432" and p_map.get("sslmode") == "require" and p_map.get("connect_timeout") == "10" and "jack@5432" not in r["outputs"]["redacted"], r)
+check("libpq-single-host-params", r["ok"] and r["dialect"] == "postgres" and r["hosts"][0]["host"] == "db.internal" and r["hosts"][0]["port"] == "5432" and r["database"] == "app_db" and r["username"] == "app_user" and r["password"] == "p@ss5432" and p_map.get("sslmode") == "require" and p_map.get("connect_timeout") == "10" and "p@ss5432" not in r["outputs"]["redacted"], r)
 
 r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "host=h1.internal,h2.internal port=5432,5433 dbname=app user=svc password='a\\'b\\\\c' sslmode=verify-full"})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
 check("libpq-multihost-escapes", r["ok"] and len(r["hosts"]) == 2 and r["hosts"][1]["port"] == "5433" and r["password"] == "a'b\\c" and p_map.get("sslmode") == "verify-full", r)
 
 # 8.2 CLI command wrappers (psql URI, psql libpq, mongosh, redis-cli -u)
-r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "psql 'postgresql://jackdba:jack%405432@jacktest:5432/postgres?sslmode=require'"})
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "psql 'postgresql://app_user:p%40ss5432@db.internal:5432/app_db?sslmode=require'"})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
-check("cli-psql-uri", r["ok"] and r["username"] == "jackdba" and r["password"] == "jack@5432" and r["hosts"][0]["host"] == "jacktest" and p_map.get("sslmode") == "require", r)
+check("cli-psql-uri", r["ok"] and r["username"] == "app_user" and r["password"] == "p@ss5432" and r["hosts"][0]["host"] == "db.internal" and p_map.get("sslmode") == "require", r)
 
-r, _ = run_eval({"tool": "connstr", "action": "parse", "input": 'psql "host=jacktest port=5432 dbname=postgres user=jackdba sslmode=require"'})
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": 'psql "host=db.internal port=5432 dbname=app_db user=app_user sslmode=require"'})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
-check("cli-psql-libpq", r["ok"] and r["hosts"][0]["host"] == "jacktest" and r["database"] == "postgres" and p_map.get("sslmode") == "require", r)
+check("cli-psql-libpq", r["ok"] and r["hosts"][0]["host"] == "db.internal" and r["database"] == "app_db" and p_map.get("sslmode") == "require", r)
 
 r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "mongosh 'mongodb+srv://app_svc:secret@cluster0.xyz99.mongodb.net/orders?retryWrites=true'"})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
@@ -248,19 +248,19 @@ r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "redis-cli -u 'r
 check("cli-redis-u", r["ok"] and r["dialect"] == "redis" and r["username"] == "default" and r["password"] == "s3cr3t" and r["hosts"][0]["port"] == "6379", r)
 
 # 8.3 JDBC URLs (PostgreSQL & SQL Server)
-r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "jdbc:postgresql://jacktest:5432/postgres?user=jackdba&password=secret&sslmode=require"})
+r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "jdbc:postgresql://db.internal:5432/app_db?user=app_user&password=secret&sslmode=require"})
 p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
-check("jdbc-postgres-promote-creds", r["ok"] and r["dialect"] == "postgres" and r["username"] == "jackdba" and r["password"] == "secret" and "user" not in p_map and "password" not in p_map and p_map.get("sslmode") == "require" and "secret" not in r["outputs"]["redacted"], r)
+check("jdbc-postgres-promote-creds", r["ok"] and r["dialect"] == "postgres" and r["username"] == "app_user" and r["password"] == "secret" and "user" not in p_map and "password" not in p_map and p_map.get("sslmode") == "require" and "secret" not in r["outputs"]["redacted"], r)
 
 r, _ = run_eval({"tool": "connstr", "action": "parse", "input": "jdbc:sqlserver://myhost:1433;databaseName=mydb;user=sa;password={p;w};encrypt=true"})
 p_map = {p["key"].lower(): p["value"] for p in r["params"] if p["enabled"]}
 check("jdbc-sqlserver-dbname", r["ok"] and r["dialect"] == "mssql" and r["database"] == "mydb" and r["username"] == "sa" and r["password"] == "p;w" and p_map.get("encrypt") == "true" and "p;w" not in r["outputs"]["redacted"], r)
 
 # 8.4 Raw password special chars (@, #, ?, /, :) + query flags
-for label, pw in [("at", "jack@5432"), ("hash", "jack#5432"), ("q", "jack?5432"), ("slash", "jack/5432"), ("colon", "jack:5432")]:
-    r, _ = run_eval({"tool": "connstr", "action": "parse", "input": f"postgresql://jackdba:{pw}@jacktest:5432/postgres?sslmode=require&connect_timeout=10"})
+for label, pw in [("at", "p@ss5432"), ("hash", "p#ss5432"), ("q", "p?ss5432"), ("slash", "p/ss5432"), ("colon", "p:ss5432")]:
+    r, _ = run_eval({"tool": "connstr", "action": "parse", "input": f"postgresql://app_user:{pw}@db.internal:5432/app_db?sslmode=require&connect_timeout=10"})
     p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
-    check(f"raw-pw-{label}-with-flags", r["ok"] and r["password"] == pw and r["hosts"][0]["host"] == "jacktest" and p_map.get("sslmode") == "require" and p_map.get("connect_timeout") == "10", r)
+    check(f"raw-pw-{label}-with-flags", r["ok"] and r["password"] == pw and r["hosts"][0]["host"] == "db.internal" and p_map.get("sslmode") == "require" and p_map.get("connect_timeout") == "10", r)
 
 print(f"REAL-USAGE TEST SUITE: passed={passed} failed={failed}")
 sys.exit(0 if failed == 0 else 1)
