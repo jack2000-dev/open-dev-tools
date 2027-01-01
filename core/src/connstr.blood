@@ -47,6 +47,7 @@ pub struct ConnStrOutputs {
 @derive(std.Json)
 pub struct ConnStrResult {
     pub ok: bool,
+    pub error: str,
     pub dialect: str,
     pub scheme: str,
     pub is_ado_net: bool,
@@ -182,6 +183,10 @@ priv fn is_valid_port_str(s: str) -> bool {
 
 priv fn is_valid_host_chars(h: str) -> bool {
     if h.is_empty() { return false }
+    // Allow percent-encoded Unix socket paths (e.g. %2Fvar%2Frun%2Fpostgresql)
+    if ascii_lower(h).starts_with("%2f") && !has_invalid_percent(h) && !has_whitespace(h) {
+        return true
+    }
     if h.starts_with("[") && h.ends_with("]") && h.len() >= 3u64 {
         for i in 1u64..(h.len() - 1u64) {
             let b = h.byte(i)
@@ -225,7 +230,7 @@ priv fn has_whitespace(s: str) -> bool {
 
 priv fn is_local_host(host: str) -> bool {
     let h = ascii_lower(host.trim())
-    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" {
+    if h.is_empty() || h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h.starts_with("/") || h.starts_with("%2f") {
         return true
     }
     h.ends_with(".local")
@@ -988,6 +993,9 @@ priv fn unquote_adonet_val(v: str) -> (str, bool) {
         if first == 39u8 && last == 39u8 {
             return (slice_bytes_str(v, 1u64, v.len() - 1u64).replace("''", "'"), true)
         }
+        if first == 123u8 && last == 125u8 {
+            return (slice_bytes_str(v, 1u64, v.len() - 1u64).replace("}}", "}"), true)
+        }
     }
     (v.clone(), false)
 }
@@ -1125,6 +1133,7 @@ priv fn parse_adonet(raw_input: str, move diagnostics: Vec<DiagnosticItem>) -> C
     let outputs_red = build_outputs("mssql", "adonet", username, password, has_password_key, hosts, database, params, true)
     ConnStrResult {
         ok: true,
+        error: "",
         dialect: "mssql",
         scheme: "adonet",
         is_ado_net: true,
@@ -1232,6 +1241,7 @@ priv fn parse_prisma_sqlserver_uri(rest: str, move diagnostics: Vec<DiagnosticIt
     let outputs_red = build_outputs("mssql", "adonet", username, password, has_pw, hosts, database, params, true)
     ConnStrResult {
         ok: true,
+        error: "",
         dialect: "mssql",
         scheme: "adonet",
         is_ado_net: true,
@@ -1446,19 +1456,124 @@ priv fn unquote_libpq_val(v: str) -> str {
 priv fn is_libpq_string(s: str) -> bool {
     if s.contains("://") || s.contains(";") { return false }
     let tokens = split_libpq_tokens(s)
-    if tokens.is_empty() { return false }
-    let has_known_key = false
+    if tokens.len() < 2u64 { return false }
+    let known_count: u64 = 0u64
+    let has_primary = false
     for tok in tokens {
         let eq_opt: Option<u64> = try { Option.Some(tok.find("=")?) } catch { _ => Option.None }
         let .Some(eq) = eq_opt else { return false }
         let k = slice_bytes_str(tok, 0u64, eq).trim()
         if !is_env_key_ident(k) { return false }
         let kl = ascii_lower(k)
-        if kl == "host" || kl == "hostaddr" || kl == "dbname" || kl == "user" || kl == "password" || kl == "sslmode" || kl == "port" {
-            has_known_key = true
+        if kl == "host" || kl == "hostaddr" || kl == "dbname" {
+            has_primary = true
+            known_count = known_count + 1u64
+        } else if kl == "user" || kl == "password" || kl == "sslmode" || kl == "port" || kl == "connect_timeout" || kl == "application_name" {
+            known_count = known_count + 1u64
         }
     }
-    has_known_key
+    known_count >= 2u64 && has_primary
+}
+
+priv fn is_adonet_key_chars(k: str) -> bool {
+    if k.is_empty() { return false }
+    for i in 0u64..k.len() {
+        let b = k.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 32u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_adonet_string(s: str) -> bool {
+    if !s.contains(";") || !s.contains("=") { return false }
+    let has_primary = false
+    let kv_count: u64 = 0u64
+    let n = s.len()
+    let start: u64 = 0u64
+    let quote: u8 = 0u8
+    let seen_eq = false
+    let at_val_start = false
+    let i: u64 = 0u64
+    while i <= n {
+        let is_sep = i == n || (quote == 0u8 && s.byte(i) == 59u8)
+        if !is_sep {
+            let b = s.byte(i)
+            if quote == 0u8 {
+                if !seen_eq && b == 61u8 {
+                    seen_eq = true
+                    at_val_start = true
+                } else if at_val_start {
+                    if b == 32u8 || b == 9u8 {
+                        // still skipping leading spaces after '='
+                    } else if b == 34u8 || b == 39u8 {
+                        quote = b
+                        at_val_start = false
+                    } else if b == 123u8 {
+                        quote = 125u8
+                        at_val_start = false
+                    } else {
+                        at_val_start = false
+                    }
+                }
+            } else if b == quote {
+                if (quote == 34u8 || quote == 39u8) && i + 1u64 < n && s.byte(i + 1u64) == quote {
+                    i = i + 2u64
+                    continue
+                }
+                quote = 0u8
+            }
+            i = i + 1u64
+            continue
+        }
+        let pt = slice_bytes_str(s, start, i).trim()
+        start = i + 1u64
+        i = i + 1u64
+        seen_eq = false
+        at_val_start = false
+        if pt.is_empty() { continue }
+        let eq_opt: Option<u64> = try { Option.Some(pt.find("=")?) } catch { _ => Option.None }
+        match eq_opt {
+            .Some(eq) => {
+                let k = slice_bytes_str(pt, 0u64, eq).trim()
+                if !is_adonet_key_chars(k) { return false }
+                let kl = ascii_lower(k)
+                if kl == "server" || kl == "data source" || kl == "database" || kl == "initial catalog" || kl == "user id" || kl == "uid" || kl == "password" || kl == "pwd" {
+                    has_primary = true
+                }
+                kv_count = kv_count + 1u64
+            }
+            .None => {
+                if !has_primary { return false }
+            }
+        }
+    }
+    has_primary && kv_count >= 1u64
+}
+
+priv fn reject_connstr(code: str, msg: str) -> ConnStrResult {
+    let empty_outputs = ConnStrOutputs { uri: "", env: "", cli: "", redacted: "", libpq: "", jdbc: "", prisma: "", sqlalchemy: "", json: "" }
+    let diags = Vec.new<DiagnosticItem>()
+    if !code.is_empty() {
+        diags.push(DiagnosticItem { sev: "err", code: code.clone(), msg: msg.clone() })
+    }
+    ConnStrResult {
+        ok: false,
+        error: msg.clone(),
+        dialect: "postgres",
+        scheme: "postgresql",
+        is_ado_net: false,
+        username: "",
+        password: "",
+        password_encoded: "",
+        has_colon: false,
+        hosts: Vec.new<HostPort>(),
+        database: "",
+        params: Vec.new<ParamItem>(),
+        diagnostics: diags,
+        outputs: empty_outputs.clone(),
+        outputs_redacted: empty_outputs,
+    }
 }
 
 priv fn parse_libpq(raw_input: str, move diagnostics: Vec<DiagnosticItem>) -> ConnStrResult {
@@ -1550,6 +1665,7 @@ priv fn parse_libpq(raw_input: str, move diagnostics: Vec<DiagnosticItem>) -> Co
 
     ConnStrResult {
         ok: true,
+        error: "",
         dialect: "postgres",
         scheme: "postgresql",
         is_ado_net: false,
@@ -1613,16 +1729,12 @@ priv fn strip_cli_wrapper(s: str) -> (str, bool) {
 }
 
 pub fn parse_connstr(raw: str) -> ConnStrResult {
-    let empty_outputs = ConnStrOutputs { uri: "", env: "", cli: "", redacted: "", libpq: "", jdbc: "", prisma: "", sqlalchemy: "", json: "" }
     let trimmed = raw.trim()
     if trimmed.is_empty() {
-        return ConnStrResult {
-            ok: false, dialect: "postgres", scheme: "postgresql", is_ado_net: false,
-            username: "", password: "", password_encoded: "", has_colon: false,
-            hosts: Vec.new<HostPort>(), database: "", params: Vec.new<ParamItem>(),
-            diagnostics: Vec.new<DiagnosticItem>(),
-            outputs: empty_outputs.clone(), outputs_redacted: empty_outputs,
-        }
+        return reject_connstr("", "Empty connection string")
+    }
+    if trimmed.contains("\n") || trimmed.contains("\r") {
+        return reject_connstr("multiline_input", "Input has multiple lines — expected a single-line database connection string")
     }
 
     let diagnostics = Vec.new<DiagnosticItem>()
@@ -1630,20 +1742,28 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
         diagnostics.push(DiagnosticItem { sev: "warn", code: "outer_ws", msg: "Leading or trailing whitespace" })
     }
 
-    // Strip optional `export KEY=...` or `KEY=...` .env assignment prefix when followed by a URI
+    // Strip optional `export KEY=...` or `KEY=...` .env assignment prefix only when RHS looks like a DB connection string
     let env_check = trimmed.clone()
-    let stripped_export = false
     if env_check.starts_with("export ") || env_check.starts_with("export\t") {
         env_check = slice_bytes_str(env_check, 7u64, env_check.len()).trim()
-        stripped_export = true
     }
     let eq_env: Option<u64> = try { Option.Some(env_check.find("=")?) } catch { _ => Option.None }
     match eq_env {
         .Some(ei) => {
             let lhs = slice_bytes_str(env_check, 0u64, ei).trim()
             let rhs = slice_bytes_str(env_check, ei + 1u64, env_check.len()).trim()
+            let rhs_unq = unwrap_shell_quotes(rhs)
+            let rhs_low = ascii_lower(rhs_unq)
             let lhs_low = ascii_lower(lhs)
-            if is_env_key_ident(lhs) && lhs_low != "server" && lhs_low != "data" && (rhs.contains("://") || stripped_export) {
+            let rhs_is_db = rhs_unq.contains("://")
+                || rhs_low.starts_with("jdbc:")
+                || rhs_low.starts_with("psql ")
+                || rhs_low.starts_with("mongosh ")
+                || rhs_low.starts_with("redis-cli ")
+                || rhs_low.starts_with("mysqlsh ")
+                || is_adonet_string(rhs_unq)
+                || is_libpq_string(rhs_unq)
+            if is_env_key_ident(lhs) && lhs_low != "server" && lhs_low != "data" && rhs_is_db {
                 trimmed = rhs
                 diagnostics.push(DiagnosticItem { sev: "warn", code: "env_prefix", msg: "Stripped .env assignment prefix" })
             }
@@ -1671,24 +1791,16 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
         trimmed = slice_bytes_str(trimmed, 5u64, trimmed.len())
     }
 
-    let low_trimmed = ascii_lower(trimmed)
-    let starts_adonet = (low_trimmed.starts_with("server=") || low_trimmed.starts_with("data source=") ||
-                         low_trimmed.starts_with("initial catalog=") || low_trimmed.starts_with("database=") ||
-                         low_trimmed.starts_with("user id=") || low_trimmed.starts_with("uid=") ||
-                         low_trimmed.starts_with("password=") || low_trimmed.starts_with("pwd=")) &&
-                        low_trimmed.contains(";")
-    if starts_adonet {
+    if is_adonet_string(trimmed) {
         return parse_adonet(trimmed, move diagnostics)
     }
 
     let scheme_sep: Option<u64> = try { Option.Some(trimmed.find("://")?) } catch { _ => Option.None }
     if scheme_sep.is_none() {
-        if low_trimmed.contains("server=") || low_trimmed.contains("data source=") {
-            return parse_adonet(trimmed, move diagnostics)
-        }
         if is_libpq_string(trimmed) {
             return parse_libpq(trimmed, move diagnostics)
         }
+        return reject_connstr("missing_scheme", "Not a recognized database connection string (expected postgres://, mongodb://, redis://, mysql://, sqlserver://, libpq, or ADO.NET)")
     }
 
     let scheme = "postgresql"
@@ -1696,19 +1808,14 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
     match scheme_sep {
         .Some(idx) => {
             let s_cand = ascii_lower(slice_bytes_str(trimmed, 0u64, idx))
-            if !s_cand.is_empty() && !s_cand.contains("@") && !s_cand.contains("/") && !has_whitespace(s_cand) {
+            if !s_cand.is_empty() && !s_cand.contains("@") && !s_cand.contains("/") && !has_whitespace(s_cand) && is_known_scheme(s_cand) {
                 scheme = s_cand
                 rest = slice_bytes_str(trimmed, idx + 3u64, trimmed.len())
-                if !is_known_scheme(scheme) {
-                    diagnostics.push(DiagnosticItem { sev: "err", code: "unknown_scheme", msg: "Unsupported or unknown database scheme" })
-                }
             } else {
-                diagnostics.push(DiagnosticItem { sev: "err", code: "missing_scheme", msg: "Invalid or missing scheme://" })
+                return reject_connstr("unknown_scheme", "Unsupported scheme — expected a database URI (postgresql://, mongodb://, redis://, mysql://, mariadb://, or sqlserver://)")
             }
         }
-        .None => {
-            diagnostics.push(DiagnosticItem { sev: "warn", code: "missing_scheme", msg: "Missing scheme:// (assumed postgresql://)" })
-        }
+        .None => {}
     }
 
     // Prisma SQL Server semicolon URI: sqlserver://host:port;database=...;user=...;password=...
@@ -1828,6 +1935,10 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
     if !host_and_tail.trim().is_empty() {
         let host_parts = host_and_tail.split(",")
         for hp in host_parts {
+            if has_whitespace(hp) && !bad_host_reported {
+                bad_host_reported = true
+                diagnostics.push(DiagnosticItem { sev: "err", code: "invalid_host", msg: "Hostname contains whitespace or invalid characters" })
+            }
             let t = hp.trim()
             if t.is_empty() { continue }
             let h_val = ""
@@ -1940,6 +2051,7 @@ pub fn parse_connstr(raw: str) -> ConnStrResult {
 
     ConnStrResult {
         ok: true,
+        error: "",
         dialect,
         scheme,
         is_ado_net: false,

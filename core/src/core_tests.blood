@@ -331,3 +331,56 @@ test "auto-detect classifies connstr, jwt, k8s, json, scrub, env, and empty" {
     assert d_esc.tool == "env"
     assert d_esc.subtool == "escape"
 }
+
+test "hardened parsing rejects garbage connstr, k8s configmap, bearer leaks, basic NULs, and prose" {
+    // Garbage / schemeless / multiline / HTTPS must NEVER fabricate postgresql://
+    assert !fix_connstr("cd /Users/dev/project\nnvm use 24 && npm run dev").ok
+    assert !fix_connstr("foo@bar.com").ok
+    assert !fix_connstr("https://github.com/org/repo").ok
+    assert !fix_connstr("HOST=foo").ok
+    assert !fix_connstr("export FOO=bar").ok
+    assert !fix_connstr("hello world").ok
+
+    // K8s ConfigMap & plain text must return ok: false with clear error and untouched output
+    let cm = transform_k8s_secret("apiVersion: v1\nkind: ConfigMap\ndata:\n  FOO: YmFy", "decode")
+    assert !cm.ok
+    assert cm.converted == 0u64
+    assert cm.error.contains("ConfigMap")
+    assert cm.output.contains("data:")
+
+    let not_yaml = transform_k8s_secret("cd /Users/dev && npm run dev", "decode")
+    assert !not_yaml.ok
+    assert not_yaml.converted == 0u64
+
+    // Scrubber: short Bearer/Basic tokens scrubbed, idempotent on placeholders, TS types ignored, AWS/NPM FPs fixed
+    let sb = scrub_text("Authorization: Bearer tok123")
+    assert sb.findings.len() == 1u64
+    assert !sb.scrubbed.contains("tok123")
+    assert sb.scrubbed.contains("Authorization: Bearer <BEARER_TOKEN_1>")
+
+    let sb_twice = scrub_text(sb.scrubbed)
+    assert sb_twice.scrubbed == sb.scrubbed
+
+    let ts = scrub_text("interface Cfg {\n  password: string;\n  token: boolean;\n  api_key: number;\n}")
+    assert ts.findings.len() == 0u64
+
+    let fp = scrub_text("npm_config_registry_mirror_url=https://registry.npmjs.org ASIA-pacific-southeast-region-1")
+    assert fp.findings.len() == 0u64
+
+    // Auth: Basic NUL/no-colon and JWT garbage rejected
+    assert !inspect_auth("Basic AAAA").ok
+    assert !inspect_auth("Basic Q0NB").ok
+    assert !inspect_auth("e30.e30.abc").ok
+
+    // Detect: prose mentioning kind: Secret must not route to k8s; SQLAlchemy +driver:// routes to connstr
+    let prose = detect_tool("To create a secret in Kubernetes, set kind: Secret in your manifest.")
+    assert prose.tool != "k8s"
+
+    let sa = detect_tool("postgresql+psycopg://app:secret@db.internal:5432/app_db")
+    assert sa.ok
+    assert sa.tool == "connstr"
+
+    // Malformed JSON request to eval_json returns clean Invalid JSON request error
+    let bad_req = eval_json("not json at all")
+    assert bad_req.contains("Invalid JSON request")
+}

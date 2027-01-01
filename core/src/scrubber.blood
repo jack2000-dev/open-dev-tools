@@ -78,6 +78,10 @@ priv fn is_secret_key_name(key_lower: str) -> bool {
     key_lower == "pwd" || key_lower.ends_with("_pwd") ||
     key_lower == "passphrase" || key_lower.ends_with("_passphrase") ||
     key_lower == "secret" || key_lower.ends_with("_secret") || key_lower.ends_with("-secret") ||
+    key_lower == "secret_key" || key_lower.ends_with("_secret_key") || key_lower.ends_with("-secret-key") ||
+    key_lower == "db_pass" || key_lower.ends_with("_pass") || key_lower.ends_with("-pass") ||
+    key_lower == "encryption_key" || key_lower.ends_with("_encryption_key") || key_lower.ends_with("-encryption-key") ||
+    key_lower == "signing_key" || key_lower.ends_with("_signing_key") || key_lower.ends_with("-signing-key") ||
     key_lower == "api_key" || key_lower.ends_with("_api_key") || key_lower.ends_with("-api-key") ||
     key_lower == "apikey" || key_lower.ends_with("_apikey") ||
     key_lower == "access_token" || key_lower.ends_with("_access_token") ||
@@ -331,10 +335,22 @@ pub fn scrub_text(raw: str) -> ScrubResult {
             }
             if !auth_kind.is_empty() {
                 while val_start < n && raw.byte(val_start) == 32u8 { val_start = val_start + 1u64 }
+                // Skip already-scrubbed placeholders (e.g. Authorization: Bearer <BEARER_TOKEN_1>) without falling through to Rule 4
+                if val_start < n && raw.byte(val_start) == 60u8 {
+                    let ph_end = val_start + 1u64
+                    while ph_end < n && raw.byte(ph_end) != 62u8 && raw.byte(ph_end) != 10u8 && raw.byte(ph_end) != 13u8 {
+                        ph_end = ph_end + 1u64
+                    }
+                    if ph_end < n && raw.byte(ph_end) == 62u8 {
+                        out.push_str(slice_bytes_str(raw, i, ph_end + 1u64))
+                        i = ph_end + 1u64
+                        continue
+                    }
+                }
                 let val_end = val_start
                 while val_end < n && is_token_char(raw.byte(val_end)) { val_end = val_end + 1u64 }
                 while val_end > val_start && raw.byte(val_end - 1u64) == 46u8 { val_end = val_end - 1u64 }
-                if val_end > val_start + 6u64 {
+                if val_end >= val_start + 4u64 {
                     let secret_val = slice_bytes_str(raw, val_start, val_end)
                     let is_jwt = secret_val.starts_with("eyJ") && secret_val.contains(".eyJ")
                     let final_kind = if is_jwt { "JWT" } else { auth_kind }
@@ -420,7 +436,15 @@ pub fn scrub_text(raw: str) -> ScrubResult {
                         val_end = val_end + 1u64
                     }
                     let cand = slice_bytes_str(raw, val_start, val_end)
-                    if cand.len() >= 6u64 && !is_placeholder_tag(cand) {
+                    let cand_low = ascii_lower(cand)
+                    let is_non_secret_word = quote_b == 0u8 && (
+                        cand_low == "bearer" || cand_low == "basic" || cand_low == "token" || cand_low == "digest" ||
+                        cand_low == "string" || cand_low == "number" || cand_low == "boolean" || cand_low == "object" ||
+                        cand_low == "undefined" || cand_low == "unknown" || cand_low == "never" || cand_low == "bigint" ||
+                        cand_low == "symbol" || cand_low == "integer" || cand_low == "array" || cand_low == "function" ||
+                        cand_low == "null" || cand_low == "true" || cand_low == "false" || cand_low == "none" || cand_low == "empty"
+                    )
+                    if cand.len() >= 6u64 && !is_placeholder_tag(cand) && !is_non_secret_word {
                         // Prefer specific provider rule when value matches a known token prefix
                         let tok = next_token(mut seen, mut counts, mut findings, "SECRET", "generic-kv-secret", cand)
                         out.push_str(slice_bytes_str(raw, i, val_start))
@@ -483,7 +507,27 @@ pub fn scrub_text(raw: str) -> ScrubResult {
                 }
                 let cand = slice_bytes_str(raw, i, end_p)
                 let no_extra_hyphens = !require_digit || (!slice_bytes_str(cand, 3u64, cand.len()).contains("-") && has_any_digit(cand))
-                let valid_match = cand.len() >= min_len && no_extra_hyphens && (prefix_kind != "JWT" || cand.contains(".eyJ"))
+                let provider_ok = if prefix_kind == "AWS_KEY" {
+                    let aws_ok = cand.len() == 20u64
+                    if aws_ok {
+                        for k in 4u64..20u64 {
+                            let cb = cand.byte(k)
+                            if !((cb >= 65u8 && cb <= 90u8) || (cb >= 48u8 && cb <= 57u8)) {
+                                aws_ok = false
+                                break
+                            }
+                        }
+                    }
+                    aws_ok
+                } else if prefix_kind == "NPM_TOKEN" {
+                    let npm_tail = slice_bytes_str(cand, 4u64, cand.len())
+                    !npm_tail.contains("_") && !npm_tail.contains("-")
+                } else if prefix_kind == "JWT" {
+                    cand.contains(".eyJ")
+                } else {
+                    true
+                }
+                let valid_match = cand.len() >= min_len && no_extra_hyphens && provider_ok
                 if valid_match {
                     let tok = next_token(mut seen, mut counts, mut findings, prefix_kind, prefix_rule, cand)
                     out.push_str(tok)

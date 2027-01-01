@@ -5,6 +5,7 @@ pub struct K8sResult {
     pub ok: bool,
     pub output: str,
     pub converted: u64,
+    pub error: str,
 }
 
 priv fn leading_spaces(s: str) -> u64 {
@@ -149,10 +150,21 @@ priv fn extract_kind_in_doc(lines: Vec<str>, header_idx: u64, block_indent: u64)
 }
 
 pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
+    if yaml.trim().is_empty() {
+        return K8sResult {
+            ok: false,
+            output: "",
+            converted: 0u64,
+            error: "Clipboard is empty — copy a Kubernetes Secret YAML manifest",
+        }
+    }
     let lines = yaml.lines()
     let out_lines = Vec.new<str>()
     let converted: u64 = 0u64
     let is_decode = mode != "encode"
+    let saw_target_header = false
+    let saw_opposite_header = false
+    let non_secret_kind = ""
 
     let idx: u64 = 0u64
 
@@ -169,11 +181,24 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
         }
 
         let is_target_candidate = (is_decode && clean_trim == "data:") || (!is_decode && clean_trim == "stringData:")
+        let is_opposite_candidate = (is_decode && clean_trim == "stringData:") || (!is_decode && clean_trim == "data:")
+        if is_opposite_candidate {
+            let opp_kind = extract_kind_in_doc(lines.clone(), idx, indent)
+            if opp_kind.is_empty() || ascii_lower(opp_kind) == "secret" {
+                saw_opposite_header = true
+            } else if non_secret_kind.is_empty() {
+                non_secret_kind = opp_kind
+            }
+        }
         let resolved_kind = if is_target_candidate { extract_kind_in_doc(lines.clone(), idx, indent) } else { "" }
         let allow_transform = resolved_kind.is_empty() || ascii_lower(resolved_kind) == "secret"
+        if is_target_candidate && !allow_transform && non_secret_kind.is_empty() {
+            non_secret_kind = resolved_kind.clone()
+        }
         let is_target_header = is_target_candidate && allow_transform
 
         if is_target_header {
+            saw_target_header = true
             let block_indent = indent
             idx = idx + 1u64
             let converted_lines = Vec.new<str>()
@@ -194,7 +219,17 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
                     continue
                 }
 
-                let colon_opt: Option<u64> = try { Option.Some(sl.find(":")?) } catch { _ => Option.None }
+                let colon_opt: Option<u64> = Option.None
+                let q_ch: u8 = 0u8
+                for qi in 0u64..sl.len() {
+                    let qb = sl.byte(qi)
+                    if q_ch == 0u8 {
+                        if qb == 34u8 || qb == 39u8 { q_ch = qb }
+                        else if qb == 58u8 { colon_opt = Option.Some(qi); break }
+                    } else if qb == q_ch {
+                        q_ch = 0u8
+                    }
+                }
                 match colon_opt {
                     .Some(ci) => {
                         let key_part = slice_bytes_str(sl, 0u64, ci)
@@ -243,7 +278,7 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
                                         buf.push_str(b_line.trim())
                                     }
                                 }
-                                if !header_clean.contains("-") {
+                                if !header_clean.contains("-") && effective_len > 0u64 {
                                     buf.push_byte(10u8)
                                 }
                                 let plain_str = try { buf.to_str()? } catch { _ => "" }
@@ -298,7 +333,11 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
                                 let lb = std.bytes.Bytes.new()
                                 lb.push_str(key_part)
                                 lb.push_str(": ")
-                                lb.push_str(enc)
+                                if enc.is_empty() {
+                                    lb.push_str("\"\"")
+                                } else {
+                                    lb.push_str(enc)
+                                }
                                 let new_line = try { lb.to_str()? } catch { _ => sl }
                                 converted_lines.push(new_line)
                                 section_converted = section_converted + 1u64
@@ -347,5 +386,29 @@ pub fn transform_k8s_secret(yaml: str, mode: str) -> K8sResult {
         out.push_str(out_lines[i])
     }
     let output = try { out.to_str()? } catch { _ => yaml.clone() }
-    K8sResult { ok: true, output, converted }
+    if converted > 0u64 {
+        return K8sResult { ok: true, output, converted, error: "" }
+    }
+    let err_msg = if saw_target_header {
+        if is_decode {
+            "No decodable base64 keys found under data:"
+        } else {
+            "No keys found under stringData: to encode"
+        }
+    } else if saw_opposite_header {
+        if is_decode {
+            "Secret already uses stringData: (plaintext) — switch to encode mode"
+        } else {
+            "Secret already uses data: (base64) — switch to decode mode"
+        }
+    } else if !non_secret_kind.is_empty() {
+        let eb = std.bytes.Bytes.new()
+        eb.push_str("Input is a Kubernetes ")
+        eb.push_str(non_secret_kind)
+        eb.push_str(", not a Secret (left untouched)")
+        try { eb.to_str()? } catch { _ => "Input is not a Kubernetes Secret" }
+    } else {
+        "Not a Kubernetes Secret YAML manifest (expected data: or stringData: section)"
+    }
+    K8sResult { ok: false, output, converted: 0u64, error: err_msg }
 }

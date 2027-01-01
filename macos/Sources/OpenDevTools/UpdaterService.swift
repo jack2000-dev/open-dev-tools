@@ -122,11 +122,11 @@ final class UpdaterStore: ObservableObject {
     private var activeTask: Task<Void, Never>? = nil
 
     var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.1"
     }
 
     var currentVersion: SemVer {
-        SemVer(currentVersionString) ?? SemVer("1.1.1")!
+        SemVer(currentVersionString) ?? SemVer("1.2.1")!
     }
 
     func openAndCheck() {
@@ -272,11 +272,44 @@ final class UpdaterStore: ObservableObject {
         let targetPath = FileManager.default.fileExists(atPath: "/Applications/OpenDevTools.app")
             ? "/Applications/OpenDevTools.app"
             : Bundle.main.bundlePath
+        let oldPID = ProcessInfo.processInfo.processIdentifier
+
+        // Dismiss SwiftUI sheet and any attached AppKit sheets so NSApp.terminate is never blocked
+        showSheet = false
+        for window in NSApp.windows {
+            for sheet in window.sheets {
+                window.endSheet(sheet)
+            }
+        }
+
+        // Spawn a detached helper that waits for oldPID to exit before launching the updated bundle
+        let script = """
+        (
+          pid="$1"
+          target="$2"
+          i=0
+          while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do
+            sleep 0.1
+            i=$((i + 1))
+          done
+          /usr/bin/open -n "$target"
+        ) </dev/null >/dev/null 2>&1 &
+        """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        proc.arguments = ["-c", "sleep 0.45 && open \"$1\"", "_", targetPath]
+        proc.arguments = ["-c", script, "_", String(oldPID), targetPath]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         try? proc.run()
-        NSApp.terminate(nil)
+
+        // Request clean termination after sheet teardown; force-exit fallback guarantees relaunch never stalls
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            NSApp.terminate(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+            Foundation.exit(0)
+        }
     }
 
     func openReleaseInBrowser() {

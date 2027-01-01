@@ -2,7 +2,7 @@
 cask "open-dev-tools" do
   arch arm: "arm64"
 
-  version "1.2.0"
+  version "1.2.1"
   # Replace with the .dmg SHA256 from dist/SHA256SUMS.txt after publishing the GitHub release
   sha256 :no_check
 

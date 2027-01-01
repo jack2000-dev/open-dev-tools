@@ -27,13 +27,17 @@ struct BuildConnReq {
 pub fn eval_json(req_str: str) -> str {
     let bytes = std.bytes.of_str(req_str)
     let c = std.json.Cursor.new(bytes.view_of())
+    let is_obj = format_json(req_str, "minify").ok && (try { c.kind()? == std.json.Kind.Object } catch { _ => false })
+    if !is_obj {
+        return std.json.encode(ErrorResult { ok: false, error: "Invalid JSON request" })
+    }
     let tool = try { c.str_or("tool", "")? } catch { _ => "" }
     let action = try { c.str_or("action", "")? } catch { _ => "" }
 
     if tool == "version" {
         return std.json.encode(VersionResult {
             ok: true,
-            app_version: "1.2.0",
+            app_version: "1.2.1",
             schema_version: 1u64,
             engine: "blood-0.0.25",
         })

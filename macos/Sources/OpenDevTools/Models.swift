@@ -549,6 +549,10 @@ final class ConnStrStore: ObservableObject {
         undoStack = rawInput
         do {
             let res = try OdtCoreBridge.shared.eval(ParseReq(action: "fix", input: source), as: ConnStrResultDTO.self)
+            guard res.ok && !res.outputs.uri.isEmpty else {
+                nav.showToast("Input is not a valid connection string")
+                return
+            }
             rawInput = res.outputs.uri
             lastParsedRaw = res.outputs.uri
             isEditedFromInput = false
@@ -1080,7 +1084,7 @@ final class AppContainer {
         openWithClipboard(target: nil)
     }
 
-    func openWithClipboard(target: ToolID?) {
+    func openWithClipboard(target: ToolID?, subtool: String = "") {
         guard let raw = PasteboardService.readString(),
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             if let target {
@@ -1091,7 +1095,7 @@ final class AppContainer {
         }
 
         if let target {
-            loadClipboardIntoTool(raw, target: target)
+            loadClipboardIntoTool(raw, target: target, subtool: subtool)
             nav.showToast("Loaded clipboard into \(target.title)")
             return
         }
@@ -1147,6 +1151,14 @@ final class AppContainer {
         case .k8s:
             if subtool == "encode" || subtool == "decode" {
                 k8s.mode = subtool
+            } else {
+                let hasStringData = text.contains("stringData:")
+                let hasData = text.contains("\ndata:") || text.hasPrefix("data:")
+                if hasStringData && !hasData {
+                    k8s.mode = "encode"
+                } else if hasData {
+                    k8s.mode = "decode"
+                }
             }
             k8s.input = text
             k8s.externalEditRevision += 1

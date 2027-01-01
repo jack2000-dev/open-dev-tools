@@ -75,10 +75,14 @@ struct OpenDevToolsApp: App {
                 default: return nil
                 }
             }()
+            let modeParam = components?.queryItems?.first(where: { $0.name.lowercased() == "mode" })?.value?.lowercased() ?? ""
             if let tool = resolved {
                 if useClipboard {
-                    container.openWithClipboard(target: tool)
+                    container.openWithClipboard(target: tool, subtool: modeParam)
                 } else {
+                    if tool == .k8s && (modeParam == "encode" || modeParam == "decode") {
+                        container.k8s.mode = modeParam
+                    }
                     container.nav.selectedTool = tool
                 }
             }

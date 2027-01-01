@@ -47,7 +47,7 @@ brew install --cask open-dev-tools
 
 ### Direct `.dmg` Download
 
-Download `OpenDevTools-1.2.0-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
+Download `OpenDevTools-1.2.1-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
 
 > **In-App Updates:** Open **Open Dev Tools → Check for Updates…** (or search `Check for Updates` in `⌘K`) to view changelogs and update in place — supports both **Homebrew Cask** (`brew upgrade --cask`) and **Direct Install** (SHA-256 verified).
 

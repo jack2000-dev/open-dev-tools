@@ -112,40 +112,118 @@ priv fn looks_like_env_file(trimmed: str) -> bool {
 }
 
 priv fn looks_like_connstr_hint(lower: str) -> bool {
-    lower.starts_with("postgres://")
-        || lower.starts_with("postgresql://")
-        || lower.starts_with("mongodb://")
-        || lower.starts_with("mongodb+srv://")
-        || lower.starts_with("redis://")
-        || lower.starts_with("rediss://")
-        || lower.starts_with("mysql://")
-        || lower.starts_with("mariadb://")
-        || lower.starts_with("sqlserver://")
-        || lower.starts_with("mssql://")
-        || lower.starts_with("jdbc:")
-        || lower.starts_with("psql ")
-        || lower.starts_with("mongosh ")
-        || lower.starts_with("redis-cli ")
-        || lower.starts_with("mysqlsh ")
-        || lower.contains("database_url=")
-        || lower.contains("redis_url=")
-        || lower.contains("mongodb_uri=")
-        || (lower.contains("server=") && (lower.contains("database=") || lower.contains("initial catalog=") || lower.contains("user id=") || lower.contains("trusted_connection=")))
-        || (lower.contains("data source=") && (lower.contains("initial catalog=") || lower.contains("database=")))
-        || (lower.contains("host=") && (lower.contains("dbname=") || lower.contains("user=") || lower.contains("port=") || lower.contains("sslmode=")))
+    let t = detect_trim(lower)
+    if t.starts_with("export ") || t.starts_with("export\t") {
+        let rb = std.bytes.Bytes.new()
+        for i in 7u64..t.len() { rb.push_byte(t.byte(i)) }
+        let rest = try { rb.to_str()? } catch { _ => "" }
+        return looks_like_connstr_hint(rest)
+    }
+    if line_is_env_kv(t) && !t.starts_with("server=") && !t.starts_with("host=") && !t.starts_with("dbname=") {
+        let eq_opt: Option<u64> = try { Option.Some(t.find("=")?) } catch { _ => Option.None }
+        match eq_opt {
+            .Some(ei) => {
+                let rb = std.bytes.Bytes.new()
+                for i in (ei + 1u64)..t.len() { rb.push_byte(t.byte(i)) }
+                let rhs = detect_trim(try { rb.to_str()? } catch { _ => "" })
+                if rhs.len() >= 2u64 && ((rhs.byte(0u64) == 34u8 && rhs.byte(rhs.len() - 1u64) == 34u8) || (rhs.byte(0u64) == 39u8 && rhs.byte(rhs.len() - 1u64) == 39u8)) {
+                    let ub = std.bytes.Bytes.new()
+                    for j in 1u64..(rhs.len() - 1u64) { ub.push_byte(rhs.byte(j)) }
+                    let unq = try { ub.to_str()? } catch { _ => "" }
+                    return looks_like_connstr_hint(unq)
+                }
+                return looks_like_connstr_hint(rhs)
+            }
+            .None => {}
+        }
+    }
+    t.starts_with("postgres://")
+        || t.starts_with("postgresql://")
+        || t.starts_with("postgresql+")
+        || t.starts_with("mongodb://")
+        || t.starts_with("mongodb+srv://")
+        || t.starts_with("redis://")
+        || t.starts_with("rediss://")
+        || t.starts_with("mysql://")
+        || t.starts_with("mysql+")
+        || t.starts_with("mariadb://")
+        || t.starts_with("sqlserver://")
+        || t.starts_with("mssql://")
+        || t.starts_with("mssql+")
+        || t.starts_with("jdbc:")
+        || t.starts_with("psql ")
+        || t.starts_with("mongosh ")
+        || t.starts_with("redis-cli ")
+        || t.starts_with("mysqlsh ")
+        || (t.contains(";") && (t.starts_with("server=") || t.starts_with("data source=") || t.starts_with("database=") || t.starts_with("initial catalog=") || t.starts_with("user id=") || t.starts_with("uid=")))
+        || (t.starts_with("host=") || t.starts_with("hostaddr=") || t.starts_with("dbname=") || t.starts_with("user=") || t.starts_with("port="))
 }
 
-priv fn looks_like_k8s_secret(trimmed: str) -> bool {
-    if trimmed.contains("kind: ConfigMap") || trimmed.contains("kind: \"ConfigMap\"") || trimmed.contains("kind: 'ConfigMap'") {
-        return false
+priv fn detect_k8s_secret_subtool(trimmed: str) -> Option<str> {
+    let n = trimmed.len()
+    let has_secret_kind = false
+    let has_api_v1 = false
+    let has_non_secret_kind = false
+    let has_data = false
+    let has_string_data = false
+
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || trimmed.byte(i) == 10u8 {
+            let lb = std.bytes.Bytes.new()
+            for j in start..i {
+                let c = trimmed.byte(j)
+                if c != 13u8 { lb.push_byte(c) }
+            }
+            let raw_line = try { lb.to_str()? } catch { _ => "" }
+            let lt = detect_trim(raw_line)
+            if lt.starts_with("- ") {
+                let rb = std.bytes.Bytes.new()
+                for k in 2u64..lt.len() { rb.push_byte(lt.byte(k)) }
+                lt = detect_trim(try { rb.to_str()? } catch { _ => "" })
+            }
+            if lt == "data:" || lt.starts_with("data: ") {
+                has_data = true
+            } else if lt == "stringData:" || lt.starts_with("stringData: ") {
+                has_string_data = true
+            } else if lt.starts_with("apiVersion:") {
+                let vl = detect_lower(lt)
+                if vl.contains("v1") { has_api_v1 = true }
+            } else if lt.starts_with("kind:") {
+                let kb = std.bytes.Bytes.new()
+                for k in 5u64..lt.len() { kb.push_byte(lt.byte(k)) }
+                let kv = detect_trim(try { kb.to_str()? } catch { _ => "" })
+                if kv.len() >= 2u64 && ((kv.byte(0u64) == 34u8 && kv.byte(kv.len() - 1u64) == 34u8) || (kv.byte(0u64) == 39u8 && kv.byte(kv.len() - 1u64) == 39u8)) {
+                    let ub = std.bytes.Bytes.new()
+                    for k in 1u64..(kv.len() - 1u64) { ub.push_byte(kv.byte(k)) }
+                    kv = try { ub.to_str()? } catch { _ => "" }
+                }
+                let kl = detect_lower(kv)
+                if kl == "secret" {
+                    has_secret_kind = true
+                } else if kl != "list" && !kl.is_empty() {
+                    has_non_secret_kind = true
+                }
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
     }
-    let has_secret_kind = trimmed.contains("kind: Secret")
-        || trimmed.contains("kind: \"Secret\"")
-        || trimmed.contains("kind: 'Secret'")
-    if has_secret_kind {
-        return true
+
+    if has_non_secret_kind && !has_secret_kind {
+        return Option.None
     }
-    trimmed.contains("apiVersion: v1") && (trimmed.contains("\ndata:") || trimmed.contains("\nstringData:"))
+    if !(has_data || has_string_data) {
+        return Option.None
+    }
+    if !(has_secret_kind || has_api_v1) {
+        return Option.None
+    }
+    if has_string_data && !has_data {
+        return Option.Some("encode")
+    }
+    Option.Some("decode")
 }
 
 priv fn has_special_escape_chars(s: str) -> bool {
@@ -173,17 +251,17 @@ pub fn detect_tool(input: str) -> DetectResult {
     }
 
     // 1. Kubernetes Secret YAML
-    if looks_like_k8s_secret(trimmed) {
-        let has_data = trimmed.contains("\ndata:") || trimmed.starts_with("data:")
-        let has_string_data = trimmed.contains("\nstringData:") || trimmed.starts_with("stringData:")
-        let sub = if has_string_data && !has_data { "encode" } else { "decode" }
-        return DetectResult {
-            ok: true,
-            tool: "k8s",
-            subtool: sub,
-            confidence: 97u64,
-            reason: "Kubernetes Secret YAML detected",
+    match detect_k8s_secret_subtool(trimmed) {
+        .Some(sub) => {
+            return DetectResult {
+                ok: true,
+                tool: "k8s",
+                subtool: sub,
+                confidence: 97u64,
+                reason: "Kubernetes Secret YAML detected",
+            }
         }
+        .None => {}
     }
 
     let is_single_line = !trimmed.contains("\n") && !trimmed.contains("\r")

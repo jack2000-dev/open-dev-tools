@@ -197,15 +197,33 @@ pub fn inspect_auth(raw: str) -> AuthResult {
     // HTTP Basic Auth
     if tl.starts_with("basic ") || tl.starts_with("basic\t") {
         let b64 = slice_bytes_str(t, 6u64, t.len()).trim()
-        let decoded_res = try {
-            let bytes = base64_decode(b64)?
-            std.text.from_utf8(bytes)?
-        } catch { _ => "" }
-        if decoded_res.is_empty() && !b64.is_empty() {
+        let b64_has_ws = false
+        for bi in 0u64..b64.len() {
+            let ch = b64.byte(bi)
+            if ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8 { b64_has_ws = true; break }
+        }
+        if b64.is_empty() || b64_has_ws {
             return AuthResult {
                 ok: false, scheme: "basic", left_title: "Scheme", right_title: "Error",
                 left_json: "{\"scheme\":\"HTTP Basic\"}", right_json: "Invalid Base64 payload",
                 redacted_json: "Invalid Base64 payload", status: "Invalid Base64", is_error: true,
+                exp_epoch: 0i64, has_exp: false,
+            }
+        }
+        let decoded_res = try {
+            let bytes = base64_decode(b64)?
+            std.text.from_utf8(bytes)?
+        } catch { _ => "" }
+        let has_ctrl = false
+        for di in 0u64..decoded_res.len() {
+            let ch = decoded_res.byte(di)
+            if (ch < 32u8 && ch != 9u8) || ch == 127u8 { has_ctrl = true; break }
+        }
+        if decoded_res.is_empty() || has_ctrl || !decoded_res.contains(":") {
+            return AuthResult {
+                ok: false, scheme: "basic", left_title: "Scheme", right_title: "Error",
+                left_json: "{\"scheme\":\"HTTP Basic\"}", right_json: "Invalid HTTP Basic credentials (expected base64 user:password)",
+                redacted_json: "Invalid HTTP Basic credentials", status: "Invalid HTTP Basic credentials", is_error: true,
                 exp_epoch: 0i64, has_exp: false,
             }
         }
@@ -233,13 +251,31 @@ pub fn inspect_auth(raw: str) -> AuthResult {
     } else {
         t
     }
+    let tok_has_ws = false
+    for ti in 0u64..token.len() {
+        let ch = token.byte(ti)
+        if ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8 { tok_has_ws = true; break }
+    }
     let parts = token.split(".")
-    if parts.len() != 3u64 {
+    if tok_has_ws || parts.len() != 3u64 {
         return AuthResult {
             ok: false, scheme: "jwt", left_title: "Header", right_title: "Payload Claims",
             left_json: "", right_json: "", redacted_json: "",
             status: "Expected 3-part JWT (header.payload.signature) or Basic <base64>", is_error: true,
             exp_epoch: 0i64, has_exp: false,
+        }
+    }
+    let sig_part = parts[2u64]
+    for si in 0u64..sig_part.len() {
+        let sb = sig_part.byte(si)
+        let ok_b64 = (sb >= 65u8 && sb <= 90u8) || (sb >= 97u8 && sb <= 122u8) || (sb >= 48u8 && sb <= 57u8) || sb == 45u8 || sb == 95u8 || sb == 61u8
+        if !ok_b64 {
+            return AuthResult {
+                ok: false, scheme: "jwt", left_title: "Header", right_title: "Payload Claims",
+                left_json: "", right_json: "", redacted_json: "",
+                status: "Invalid characters in JWT signature segment", is_error: true,
+                exp_epoch: 0i64, has_exp: false,
+            }
         }
     }
 
@@ -252,7 +288,9 @@ pub fn inspect_auth(raw: str) -> AuthResult {
         std.text.from_utf8(b)?
     } catch { _ => "" }
 
-    if hdr_str.is_empty() || pay_str.is_empty() || !is_json_object(hdr_str) || !is_json_object(pay_str) {
+    let has_jose_key = hdr_str.contains("\"alg\"") || hdr_str.contains("\"typ\"") || hdr_str.contains("\"kid\"") ||
+                       hdr_str.contains("\"enc\"") || hdr_str.contains("\"jku\"") || hdr_str.contains("\"jwk\"") || hdr_str.contains("\"x5t\"")
+    if hdr_str.is_empty() || pay_str.is_empty() || !is_json_object(hdr_str) || !is_json_object(pay_str) || !has_jose_key {
         return AuthResult {
             ok: false, scheme: "jwt", left_title: "Header", right_title: "Payload Claims",
             left_json: "", right_json: "", redacted_json: "",
