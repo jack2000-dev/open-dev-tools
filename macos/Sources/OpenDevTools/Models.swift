@@ -174,6 +174,14 @@ enum DatabaseDialect: String, CaseIterable, Identifiable {
 
 // MARK: - Blood Core DTOs
 
+struct DetectResultDTO: Codable, Equatable {
+    let ok: Bool
+    let tool: String
+    let subtool: String
+    let confidence: UInt64
+    let reason: String
+}
+
 struct HostPortDTO: Codable, Equatable, Identifiable {
     var id = UUID()
     var host: String
@@ -765,6 +773,7 @@ final class EnvEscaperStore: ObservableObject {
     @Published var envExample: String = ""
     @Published var envLocal: String = ""
     @Published var envDiff: EnvDiffResultDTO? = nil
+    @Published var externalEditRevision: Int = 0
 
     private var lastEscInput: String? = nil
     private var lastDiffKey: String? = nil
@@ -855,6 +864,7 @@ final class EnvEscaperStore: ObservableObject {
 final class ScrubberStore: ObservableObject {
     @Published var input: String = ""
     @Published var result: ScrubResultDTO? = nil
+    @Published var externalEditRevision: Int = 0
     private var lastInput: String? = nil
 
     private struct ScrubReq: Encodable { let tool = "scrub"; let input: String }
@@ -879,6 +889,7 @@ final class ScrubberStore: ObservableObject {
 final class JwtStore: ObservableObject {
     @Published var input: String = ""
     @Published var result: AuthResultDTO? = nil
+    @Published var externalEditRevision: Int = 0
     private var lastInput: String? = nil
 
     private struct AuthReq: Encodable { let tool = "auth"; let input: String }
@@ -1059,4 +1070,92 @@ final class AppContainer {
     let k8s = K8sStore()
     let json = JsonDiffStore()
     let updater = UpdaterStore()
+
+    private struct DetectReq: Encodable {
+        let tool = "detect"
+        let input: String
+    }
+
+    func autoDetectClipboard() {
+        openWithClipboard(target: nil)
+    }
+
+    func openWithClipboard(target: ToolID?) {
+        guard let raw = PasteboardService.readString(),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if let target {
+                nav.selectedTool = target
+            }
+            nav.showToast("Clipboard is empty")
+            return
+        }
+
+        if let target {
+            loadClipboardIntoTool(raw, target: target)
+            nav.showToast("Loaded clipboard into \(target.title)")
+            return
+        }
+
+        do {
+            let res = try OdtCoreBridge.shared.eval(DetectReq(input: raw), as: DetectResultDTO.self)
+            guard res.ok else {
+                nav.showToast(res.reason.isEmpty ? "Could not detect clipboard format" : res.reason)
+                return
+            }
+            let resolved: ToolID = {
+                switch res.tool {
+                case "connstr": return .connstr
+                case "jwt": return .jwt
+                case "k8s": return .k8s
+                case "json": return .jsonDiff
+                case "scrub": return .scrubber
+                default: return .envEscaper
+                }
+            }()
+            loadClipboardIntoTool(raw, target: resolved, subtool: res.subtool)
+            nav.showToast("Auto-detected \(resolved.title) · \(res.reason)")
+        } catch {
+            nav.showToast(error.localizedDescription)
+        }
+    }
+
+    func loadClipboardIntoTool(_ text: String, target: ToolID, subtool: String = "") {
+        switch target {
+        case .connstr:
+            conn.updateRawInput(text, nav: nav)
+            conn.externalEditRevision += 1
+        case .envEscaper:
+            if subtool == "diff" {
+                env.tab = "diff"
+                env.envLocal = text
+                env.externalEditRevision += 1
+                env.runEnvDiff(nav: nav)
+            } else {
+                env.tab = "escape"
+                env.rawValue = text
+                env.externalEditRevision += 1
+                env.runEscape(nav: nav)
+            }
+        case .scrubber:
+            scrub.input = text
+            scrub.externalEditRevision += 1
+            scrub.run(nav: nav)
+        case .jwt:
+            jwt.input = text
+            jwt.externalEditRevision += 1
+            jwt.run(nav: nav)
+        case .k8s:
+            if subtool == "encode" || subtool == "decode" {
+                k8s.mode = subtool
+            }
+            k8s.input = text
+            k8s.externalEditRevision += 1
+            k8s.run(nav: nav)
+        case .jsonDiff:
+            json.payloadA = text
+            json.externalEditRevision += 1
+            json.runDiff(nav: nav)
+        }
+        nav.selectedTool = target
+    }
 }

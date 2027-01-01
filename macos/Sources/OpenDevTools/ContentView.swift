@@ -399,11 +399,21 @@ struct QuickSwitcherPanel: View {
     }
 
     private var commands: [CommandRow] {
-        var list: [CommandRow] = ToolID.allCases.map { tool in
+        var list: [CommandRow] = [
+            CommandRow(
+                id: "clipboard-auto-detect",
+                group: "Clipboard",
+                title: "Auto-Detect Clipboard (⌘⇧V)",
+                symbol: "wand.and.stars"
+            ) {
+                container.autoDetectClipboard()
+            }
+        ]
+        list.append(contentsOf: ToolID.allCases.map { tool in
             CommandRow(id: "tool-\(tool.id)", group: "Tools", title: tool.title, symbol: tool.symbol) {
                 nav.selectedTool = tool
             }
-        }
+        })
         list.append(contentsOf: DatabaseDialect.allCases.map { db in
             CommandRow(id: "preset-\(db.id)", group: "Database Presets", title: "Load \(db.title) Example", symbol: "cylinder") {
                 container.conn.loadPreset(db, nav: nav)

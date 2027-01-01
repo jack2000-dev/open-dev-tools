@@ -47,7 +47,7 @@ brew install --cask open-dev-tools
 
 ### Direct `.dmg` Download
 
-Download `OpenDevTools-1.1.1-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
+Download `OpenDevTools-1.2.0-arm64.dmg` from [GitHub Releases](https://github.com/jack2000-dev/open-dev-tools/releases) and drag `OpenDevTools.app` into **Applications**.
 
 > **In-App Updates:** Open **Open Dev Tools → Check for Updates…** (or search `Check for Updates` in `⌘K`) to view changelogs and update in place — supports both **Homebrew Cask** (`brew upgrade --cask`) and **Direct Install** (SHA-256 verified).
 
@@ -68,19 +68,21 @@ Requires macOS 15+ (Apple Silicon), Xcode Command Line Tools, and [Blood `0.0.25
 
 ```bash
 odt --version
+pbpaste | odt detect
 echo 'postgres://admin:p@ss#99@db.local:5432/app' | odt connstr fix
 pbpaste | odt scrub
 pbpaste | odt auth
 pbpaste | odt k8s decode
 ```
 
-For zero-setup Raycast Script Commands or the native TypeScript extension, see [integrations/raycast/README.md](integrations/raycast/README.md).
+Deep-link straight from Raycast or any launcher with `open "opendevtools://auto?clipboard"` (or `opendevtools://<tool>?clipboard`). For zero-setup Raycast Script Commands or the native TypeScript extension, see [integrations/raycast/README.md](integrations/raycast/README.md).
 
 ## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `⌘K` | Quick Switcher |
+| `⌘⇧V` | Auto-Detect Clipboard |
 | `⌘1` – `⌘6` | Switch tools |
 | `⌘⇧M` | Toggle Screen-Share Mask |
 | `⌘⇧C` | Copy current Connection String output |

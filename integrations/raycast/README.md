@@ -9,6 +9,7 @@ No Node.js or build step required.
 1. Open **Raycast Settings → Extensions → Script Commands → Add Directories**.
 2. Select `integrations/raycast/scripts` from this repository.
 3. Run any command directly from Raycast:
+   - **Auto Detect Clipboard** (`odt-auto-detect.sh`) — detects your clipboard format offline and opens the best matching tool via `opendevtools://auto?clipboard`.
    - **Fix Connection String** (`odt-fix-connstr.sh`) — fixes special characters in your clipboard DB URI and copies the safe URI back.
    - **Scrub Secrets from Clipboard** (`odt-scrub-clipboard.sh`) — redacts API keys, tokens, PEM blocks, and passwords in your clipboard.
    - **Decode JWT / Auth Header (Redacted)** (`odt-decode-jwt.sh`) — inspects a JWT or `Authorization` header with sensitive claims redacted.

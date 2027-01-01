@@ -29,6 +29,7 @@ struct ScrubberView: View {
                         fontSize: 12,
                         maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? (store.result?.scrubbed ?? "") : nil,
                         isMaskEnabled: nav.maskSecrets,
+                        externalRevision: store.externalEditRevision,
                         language: .plain,
                         maskedLanguage: .scrubber,
                         onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }

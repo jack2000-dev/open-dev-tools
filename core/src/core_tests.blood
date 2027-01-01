@@ -276,3 +276,58 @@ test "json format, 64-bit int diff precision, and bracket paths" {
     assert !bad_a.ok
     assert bad_a.error.contains("Payload A")
 }
+
+test "auto-detect classifies connstr, jwt, k8s, json, scrub, env, and empty" {
+    assert !detect_tool("   \n\t  ").ok
+
+    let d_pg = detect_tool("postgresql://app_user:p@ss5432@db.internal:5432/app_db?sslmode=require")
+    assert d_pg.ok
+    assert d_pg.tool == "connstr"
+
+    let d_mg = detect_tool("mongodb+srv://app_svc:secret@cluster0.xyz.mongodb.net/orders")
+    assert d_mg.ok
+    assert d_mg.tool == "connstr"
+
+    let d_ado = detect_tool("Server=sql.internal,1433;Database=ledger;User Id=svc;Password=pw;Encrypt=True")
+    assert d_ado.ok
+    assert d_ado.tool == "connstr"
+
+    let d_jwt = detect_tool("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+    assert d_jwt.ok
+    assert d_jwt.tool == "jwt"
+
+    let d_basic = detect_tool("Authorization: Basic YWRtaW46c2VjcmV0")
+    assert d_basic.ok
+    assert d_basic.tool == "jwt"
+
+    let d_k8s_dec = detect_tool("apiVersion: v1\nkind: Secret\ndata:\n  KEY: dmFs")
+    assert d_k8s_dec.ok
+    assert d_k8s_dec.tool == "k8s"
+    assert d_k8s_dec.subtool == "decode"
+
+    let d_k8s_enc = detect_tool("apiVersion: v1\nkind: Secret\nstringData:\n  KEY: val")
+    assert d_k8s_enc.ok
+    assert d_k8s_enc.tool == "k8s"
+    assert d_k8s_enc.subtool == "encode"
+
+    let d_json = detect_tool("{\"service\":\"billing\",\"ok\":true}")
+    assert d_json.ok
+    assert d_json.tool == "json"
+
+    // Multi-line log containing a DB URI + API token must route to scrub (NOT connstr)
+    let d_log = detect_tool("ERROR connecting to postgres://admin:p@ss@db.internal:5432/app\nGH=ghp_DemoTokenValue1234567890abcdef")
+    assert d_log.ok
+    assert d_log.tool == "scrub"
+
+    // Multi-line .env file routes to env (diff tab)
+    let d_env = detect_tool("DATABASE_URL=postgres://localhost/app\nREDIS_URL=redis://localhost:6379\nPORT=3000")
+    assert d_env.ok
+    assert d_env.tool == "env"
+    assert d_env.subtool == "diff"
+
+    // Multiline text with $ / quotes routes to env (escape tab)
+    let d_esc = detect_tool("line1 with $$VAR\nline2 with 'quotes'")
+    assert d_esc.ok
+    assert d_esc.tool == "env"
+    assert d_esc.subtool == "escape"
+}

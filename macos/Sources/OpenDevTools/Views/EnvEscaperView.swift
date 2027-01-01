@@ -47,6 +47,7 @@ struct EnvEscaperView: View {
                         ? "•••••••••••• (\(store.rawValue.count) chars hidden)"
                         : nil,
                     isMaskEnabled: nav.maskSecrets,
+                    externalRevision: store.externalEditRevision,
                     onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
                 )
                 .frame(height: 108)
@@ -130,6 +131,7 @@ struct EnvEscaperView: View {
                             ? EnvEscaperStore.maskEnvLines(store.envExample)
                             : nil,
                         isMaskEnabled: nav.maskSecrets,
+                        externalRevision: store.externalEditRevision,
                         language: .dotenv,
                         maskedLanguage: .dotenv,
                         onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }
@@ -152,6 +154,7 @@ struct EnvEscaperView: View {
                             ? EnvEscaperStore.maskEnvLines(store.envLocal)
                             : nil,
                         isMaskEnabled: nav.maskSecrets,
+                        externalRevision: store.externalEditRevision,
                         language: .dotenv,
                         maskedLanguage: .dotenv,
                         onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }

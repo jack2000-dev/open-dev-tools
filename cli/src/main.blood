@@ -34,7 +34,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.is_empty() || args[0u64] == "--help" || args[0u64] == "-h" {
-            write_line("{\"ok\":true,\"usage\":\"odt <version|eval|connstr|escape|scrub|jwt|k8s|json> [action] [--stdin]\"}")?
+            write_line("{\"ok\":true,\"usage\":\"odt <version|eval|detect|connstr|escape|scrub|jwt|k8s|json> [action] [--stdin]\"}")?
             return
         }
 

@@ -52,15 +52,38 @@ struct OpenDevToolsApp: App {
         let host = (url.host ?? "").lowercased()
         let pathTarget = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         let target = host.isEmpty ? pathTarget : host
-        switch target {
-        case "connstr", "connection": container.nav.selectedTool = .connstr
-        case "env", "escape": container.nav.selectedTool = .envEscaper
-        case "scrub", "scrubber": container.nav.selectedTool = .scrubber
-        case "jwt", "auth": container.nav.selectedTool = .jwt
-        case "k8s", "secret": container.nav.selectedTool = .k8s
-        case "json", "diff": container.nav.selectedTool = .jsonDiff
-        default: break
+
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let useClipboard = components?.queryItems?.contains { item in
+            let name = item.name.lowercased()
+            guard name == "clipboard" else { return false }
+            guard let val = item.value?.lowercased() else { return true }
+            return val == "1" || val == "true" || val.isEmpty
+        } ?? false
+
+        if target == "auto" || target == "detect" {
+            container.autoDetectClipboard()
+        } else {
+            let resolved: ToolID? = {
+                switch target {
+                case "connstr", "connection": return .connstr
+                case "env", "escape": return .envEscaper
+                case "scrub", "scrubber": return .scrubber
+                case "jwt", "auth": return .jwt
+                case "k8s", "secret": return .k8s
+                case "json", "diff": return .jsonDiff
+                default: return nil
+                }
+            }()
+            if let tool = resolved {
+                if useClipboard {
+                    container.openWithClipboard(target: tool)
+                } else {
+                    container.nav.selectedTool = tool
+                }
+            }
         }
+
         container.nav.showQuickSwitcher = false
         NSApp.activate()
         if let win = NSApp.windows.first {
@@ -386,6 +409,14 @@ struct OpenDevToolsApp: App {
             }
 
             CommandMenu("Tools") {
+                Button("Auto-Detect Clipboard") {
+                    container.nav.showQuickSwitcher = false
+                    container.autoDetectClipboard()
+                }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+
+                Divider()
+
                 ForEach(Array(ToolID.allCases.enumerated()), id: \.element.id) { idx, tool in
                     Button(tool.title) {
                         container.nav.showQuickSwitcher = false

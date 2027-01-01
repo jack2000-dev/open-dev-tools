@@ -33,6 +33,7 @@ struct JwtAuthView: View {
                     fontSize: 12,
                     maskedDisplay: (nav.maskSecrets && !store.input.isEmpty) ? store.maskedInputPreview : nil,
                     isMaskEnabled: nav.maskSecrets,
+                    externalRevision: store.externalEditRevision,
                     language: .authHeader,
                     maskedLanguage: .masked,
                     onBlockedKeyPress: { nav.showToast("Masked — click the eye icon (⌘⇧M) to edit") }

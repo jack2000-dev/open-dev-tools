@@ -262,6 +262,31 @@ for label, pw in [("at", "p@ss5432"), ("hash", "p#ss5432"), ("q", "p?ss5432"), (
     p_map = {p["key"]: p["value"] for p in r["params"] if p["enabled"]}
     check(f"raw-pw-{label}-with-flags", r["ok"] and r["password"] == pw and r["hosts"][0]["host"] == "db.internal" and p_map.get("sslmode") == "require" and p_map.get("connect_timeout") == "10", r)
 
+# --- 9. Smart Clipboard Auto-Detector (`odt detect`) ---
+r, _ = run_eval({"tool": "detect", "input": "postgresql://app_user:p@ss5432@db.internal:5432/app_db?sslmode=require"})
+check("detect-connstr-pg", r["ok"] and r["tool"] == "connstr", r)
+
+r, _ = run_eval({"tool": "detect", "input": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c3JfMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"})
+check("detect-jwt-bearer", r["ok"] and r["tool"] == "jwt", r)
+
+r, _ = run_eval({"tool": "detect", "input": "apiVersion: v1\nkind: Secret\ndata:\n  TOKEN: c2VjcmV0\n"})
+check("detect-k8s-decode", r["ok"] and r["tool"] == "k8s" and r["subtool"] == "decode", r)
+
+r, _ = run_eval({"tool": "detect", "input": "apiVersion: v1\nkind: Secret\nstringData:\n  TOKEN: secret\n"})
+check("detect-k8s-encode", r["ok"] and r["tool"] == "k8s" and r["subtool"] == "encode", r)
+
+r, _ = run_eval({"tool": "detect", "input": '{"service":"billing","ok":true}'})
+check("detect-json", r["ok"] and r["tool"] == "json", r)
+
+r, _ = run_eval({"tool": "detect", "input": "ERROR db=postgres://admin:pw@db.internal:5432/app\nGH=ghp_DemoTokenValue1234567890abcdef"})
+check("detect-scrub-multiline-log", r["ok"] and r["tool"] == "scrub", r)
+
+r, _ = run_eval({"tool": "detect", "input": "DATABASE_URL=postgres://localhost/app\nREDIS_URL=redis://localhost:6379\n"})
+check("detect-env-file", r["ok"] and r["tool"] == "env" and r["subtool"] == "diff", r)
+
+r, _ = run_eval({"tool": "detect", "input": "   \n  "})
+check("detect-empty-false", not r["ok"], r)
+
 print(f"REAL-USAGE TEST SUITE: passed={passed} failed={failed}")
 sys.exit(0 if failed == 0 else 1)
 PY

@@ -16,4 +16,8 @@ enum PasteboardService {
         }
         pb.writeObjects([item])
     }
+
+    static func readString() -> String? {
+        NSPasteboard.general.string(forType: .string)
+    }
 }
